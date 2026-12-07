@@ -98,32 +98,64 @@ function buildFallbackUrl(template, doi) {
 }
 
 async function getFallbackState(task) {
-  if (!task || task.status !== 'ACCESS_DENIED') return { available: false, remaining: 0 };
+  if (!task) return { available: false, remaining: 0, manual: false };
   const settings = await getFreepaperSettings();
   const templates = normalizeFallbackTemplates(settings.fallbackUrlTemplates);
   const index = Math.max(0, Number(task.fallbackIndex || 0));
   const remaining = Math.max(0, templates.length - index);
-  return {
-    available: Boolean(normalizeBatchDoi(task.doi) && remaining > 0),
-    remaining,
-  };
+  // 付费墙落地页经常是 200 + 购买按钮，自动判定不可靠。除了 ACCESS_DENIED，
+  // 在“找不到明确 PDF 入口”的人工等待状态也允许用户手动告诉扩展这是付费墙。
+  const manual = ['WAITING_MANUAL_PDF', 'ARTICLE_READY'].includes(task.status);
+  const available = Boolean(
+    normalizeBatchDoi(task.doi) && remaining > 0 &&
+    (task.status === 'ACCESS_DENIED' || manual)
+  );
+  return { available, remaining, manual: Boolean(available && manual) };
 }
 
-async function openNextFallback() {
+async function openNextFallback(options = {}) {
   const task = await getSdTask();
-  if (!task || task.status !== 'ACCESS_DENIED') return { ok: false, reason: 'no_access_denied_task' };
+  if (!task) return { ok: false, reason: 'no_task' };
+  const manual = options.manual === true;
+  const manualEligible = manual && ['WAITING_MANUAL_PDF', 'ARTICLE_READY'].includes(task.status);
+  if (task.status !== 'ACCESS_DENIED' && !manualEligible) {
+    return { ok: false, reason: 'no_access_denied_task' };
+  }
   const settings = await getFreepaperSettings();
   const templates = normalizeFallbackTemplates(settings.fallbackUrlTemplates);
   const index = Math.max(0, Number(task.fallbackIndex || 0));
   const url = buildFallbackUrl(templates[index] || '', task.doi || '');
   if (!url) return { ok: false, reason: 'no_fallback_remaining' };
 
+  let windowId = null;
+  if (Number.isInteger(task.activeTabId)) {
+    try {
+      const sourceTab = await chrome.tabs.get(task.activeTabId);
+      if (Number.isInteger(sourceTab?.windowId)) windowId = sourceTab.windowId;
+    } catch (_) {}
+  }
+
+  if (task.status !== 'ACCESS_DENIED') {
+    task.status = 'ACCESS_DENIED';
+    task.stage = 'PURCHASE';
+    task.guidanceType = 'permission';
+    task.lastError = '你已手动标记为付费墙，正在按顺序尝试回退网站。';
+    task.manualFallback = true;
+    task.manualFallbackAt = Date.now();
+  }
+  // 手动回退时用户已经在主动操作页面；不要因为状态切到 ACCESS_DENIED
+  // 又把任务监控窗抢到前台，否则新打开的回退标签会被挡在后面。
+  task.monitorOpenedForStatus = 'ACCESS_DENIED';
   task.fallbackIndex = index + 1;
   task.fallbackOpenedUrls = [...(task.fallbackOpenedUrls || []), url].slice(-20);
   await saveSdTask(task);
   // 回退站点不属于出版商任务状态机：只打开用户明确配置的地址，不读取表单、
   // 不自动提交、不接管登录，也不把新标签页纳入 PDF 自动下载流程。
-  const tab = await chrome.tabs.create({ url, active: true });
+  const tab = await chrome.tabs.create({
+    url,
+    active: true,
+    ...(Number.isInteger(windowId) ? { windowId } : {}),
+  });
   return { ok: Number.isInteger(tab?.id), url, tabId: tab?.id ?? null, remaining: templates.length - index - 1 };
 }
 
@@ -573,7 +605,12 @@ function isTaskTab(task, tabId) {
 async function getOverlayStateForTab(tabId) {
   const task = await getSdTask();
   const payload = sdOverlayPayload(task);
-  if (payload) Object.assign(payload, await getFallbackState(task));
+  if (payload) {
+    Object.assign(payload, await getFallbackState(task));
+    if (payload.available && payload.manual) {
+      payload.hint = `${payload.hint} 如果当前页面显示 Get access / Purchase / 购买全文，说明没有全文权限；点下面的按钮，按顺序试回退网站。`;
+    }
+  }
   return {
     show: Boolean(payload && isTaskTab(task, tabId)),
     payload,
@@ -3948,7 +3985,7 @@ function setupMessageRouter() {
           return focusTaskTab();
 
         case 'OPEN_FALLBACK':
-          return openNextFallback();
+          return openNextFallback({ manual: msg.manual === true });
 
         case 'DOWNLOAD_PAGE_PDF':
           return downloadPagePdf(

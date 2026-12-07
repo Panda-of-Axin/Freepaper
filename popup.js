@@ -57,7 +57,7 @@ let lastParseStats = {
   inputRecords: 0, uniquePapers: 0, duplicatesRemoved: 0,
   uniqueTitles: 0, isDiagnosticTable: false,
 };
-let latestTaskSnapshot = { batch: null, sd: null, monitorOpen: false };
+let latestTaskSnapshot = { batch: null, sd: null, fallback: null, monitorOpen: false };
 const QUICK_START_KEY = 'freepaper_quick_start_dismissed_v147';
 const EXAMPLE_CSV_TEXT = '\uFEFFdoi,url,title,content_mode\r\n10.48550/arXiv.2010.08895,https://arxiv.org/pdf/2010.08895,Fourier Neural Operator for Parametric Partial Differential Equations,main\r\n,https://ieeexplore.ieee.org/document/9282004,Physics-Informed Neural Networks for Power Systems,\r\n10.1002/inf2.12028,https://onlinelibrary.wiley.com/doi/full/10.1002/inf2.12028,Machine learning in materials science,both\r\n';
 
@@ -161,6 +161,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     if (changes.sd_state) {
       latestTaskSnapshot.sd = changes.sd_state.newValue || null;
+      void refreshTaskFallback();
     }
     if (changes.sd_notification) {
       lastSdUpdatedAt = changes.sd_notification.newValue?.timestamp || Date.now();
@@ -168,6 +169,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     renderGlobalTaskControl(
       latestTaskSnapshot.batch, latestTaskSnapshot.sd, latestTaskSnapshot.monitorOpen,
+      latestTaskSnapshot.fallback,
     );
   });
 
@@ -284,11 +286,13 @@ async function syncPersistentTaskState(force = false) {
   let sd = null;
   let sdNotification = null;
   let monitorOpen = false;
+  let fallback = null;
   try {
     const snapshot = await chrome.runtime.sendMessage({ command: 'GET_TASK_SNAPSHOT' });
     if (snapshot?.ok) {
       batch = snapshot.batch || null;
       sd = snapshot.sd || null;
+      fallback = snapshot.fallback || null;
       monitorOpen = snapshot.monitorOpen === true;
       if (sd) {
         sdNotification = {
@@ -309,8 +313,8 @@ async function syncPersistentTaskState(force = false) {
     sdNotification = sdNotification || stored.sd_notification || null;
   }
 
-  latestTaskSnapshot = { batch, sd, monitorOpen };
-  renderGlobalTaskControl(batch, sd, monitorOpen);
+  latestTaskSnapshot = { batch, sd, fallback, monitorOpen };
+  renderGlobalTaskControl(batch, sd, monitorOpen, fallback);
 
   if (batch?.papers?.length) {
     const stamp = batch.updatedAt || 0;
@@ -328,6 +332,18 @@ async function syncPersistentTaskState(force = false) {
     lastSdUpdatedAt = sdStamp;
     renderSdNotification(sdNotification);
   }
+}
+
+async function refreshTaskFallback() {
+  const snapshot = await chrome.runtime.sendMessage({ command: 'GET_TASK_SNAPSHOT' }).catch(() => null);
+  if (!snapshot?.ok) return;
+  latestTaskSnapshot.fallback = snapshot.fallback || null;
+  if (snapshot.sd) latestTaskSnapshot.sd = snapshot.sd;
+  if (snapshot.batch) latestTaskSnapshot.batch = snapshot.batch;
+  renderGlobalTaskControl(
+    latestTaskSnapshot.batch, latestTaskSnapshot.sd, latestTaskSnapshot.monitorOpen,
+    latestTaskSnapshot.fallback,
+  );
 }
 
 
@@ -360,6 +376,7 @@ function ensureGlobalTaskControl() {
     </div>
     <div id="globalTaskStats" style="font-size:10px;color:#64748b;margin-bottom:9px;"></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+      <button id="globalFallback" style="display:none;grid-column:1/-1;border:1px solid #a5f3fc;border-radius:8px;padding:8px;background:#ecfeff;color:#0e7490;font-size:11px;font-weight:750;cursor:pointer;">${t('manualFallback', { remaining: 1 })}</button>
       <button id="globalContinue" data-i18n="continueVerify" style="display:none;grid-column:1/-1;border:0;border-radius:8px;padding:8px;background:#2563eb;color:#fff;font-size:11px;font-weight:750;cursor:pointer;">${t('continueVerify')}</button>
       <button id="globalFocus" data-i18n="taskPage" style="border:0;border-radius:8px;padding:8px;background:#e0e7ff;color:#3730a3;font-size:11px;font-weight:750;cursor:pointer;">${t('taskPage')}</button>
       <button id="globalMonitor" data-i18n="openMonitor" style="border:0;border-radius:8px;padding:8px;background:#ede9fe;color:#5b21b6;font-size:11px;font-weight:750;cursor:pointer;">${t('openMonitor')}</button>
@@ -373,6 +390,17 @@ function ensureGlobalTaskControl() {
   if (insertionPoint?.parentNode) insertionPoint.insertAdjacentElement('afterend', host);
   else document.body.prepend(host);
 
+  $('globalFallback')?.addEventListener('click', async () => {
+    const button = $('globalFallback');
+    button.disabled = true;
+    button.textContent = t('opening');
+    const result = await chrome.runtime.sendMessage({
+      command: 'OPEN_FALLBACK',
+      manual: latestTaskSnapshot.fallback?.manual === true,
+    }).catch(() => null);
+    if (!result?.ok) button.textContent = t('noFallbackRemaining');
+    await syncPersistentTaskState(true);
+  });
   $('globalContinue').addEventListener('click', async () => {
     const btn = $('globalContinue');
     btn.disabled = true;
@@ -415,7 +443,7 @@ function globalSdMessage(sd) {
   return sd?.status ? sdStatusText(sd.status) : t('taskRunning');
 }
 
-function renderGlobalTaskControl(batch, sd, monitorOpen = false) {
+function renderGlobalTaskControl(batch, sd, monitorOpen = false, fallback = null) {
   ensureGlobalTaskControl();
   const host = $('freepaperGlobalControl');
   if (!host) return;
@@ -462,6 +490,17 @@ function renderGlobalTaskControl(batch, sd, monitorOpen = false) {
     ? t('stats', { processed, total, done: batch.done || 0, failed: batch.failed || 0, waiting: batch.waiting || 0 })
     : t('singleTaskRunning');
 
+  const fallbackAvailable = Boolean(sdActive && fallback?.available);
+  const fallbackButton = $('globalFallback');
+  if (fallbackButton) {
+    fallbackButton.style.display = fallbackAvailable ? 'block' : 'none';
+    fallbackButton.disabled = !fallbackAvailable;
+    if (fallbackAvailable) {
+      fallbackButton.textContent = t(fallback.manual ? 'manualFallback' : 'openNextFallback', {
+        remaining: fallback.remaining || 1,
+      });
+    }
+  }
   $('globalContinue').style.display = manual ? 'block' : 'none';
   $('globalContinue').disabled = !manual;
   $('globalFocus').disabled = !sdActive && !Number.isInteger(batch?.activeTabId);
@@ -1696,7 +1735,7 @@ async function saveSettings() {
   if ($('footerText')) $('footerText').textContent = t('footerPath', { folder: downloadFolder });
   renderBatchList();
   if (latestTaskSnapshot.batch?.papers?.length) renderBatchProgress(latestTaskSnapshot.batch);
-  renderGlobalTaskControl(latestTaskSnapshot.batch, latestTaskSnapshot.sd, latestTaskSnapshot.monitorOpen);
+  renderGlobalTaskControl(latestTaskSnapshot.batch, latestTaskSnapshot.sd, latestTaskSnapshot.monitorOpen, latestTaskSnapshot.fallback);
   ensureGlobalTaskControl();
   setSettingsOpen(false);
   chrome.runtime.sendMessage({ command: 'settings_updated', settings: nextSettings }).catch(() => null);

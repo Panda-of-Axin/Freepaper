@@ -256,7 +256,7 @@ function renderOverlay(payload) {
       <div class="hint">${escapeHtml(payload.hint || t('overlayHint'))}</div>
       <div class="actions">
         <button class="primary" id="fp-continue">${escapeHtml(payload.primaryLabel || t('continueChecking'))}</button>
-        ${payload.available ? `<button class="fallback" id="fp-fallback">${escapeHtml(t('openNextFallback', { remaining: payload.remaining || 1 }))}</button>` : ''}
+        ${payload.available ? `<button class="fallback" id="fp-fallback">${escapeHtml(t(payload.manual ? 'manualFallback' : 'openNextFallback', { remaining: payload.remaining || 1 }))}</button>` : ''}
         <button class="secondary" id="fp-skip">${t('skipPaper')}</button>
         <button class="danger" id="fp-stop">${t('stopAll')}</button>
       </div>
@@ -278,7 +278,7 @@ function renderOverlay(payload) {
     const button = host.shadowRoot.getElementById('fp-fallback');
     button.disabled = true;
     button.textContent = t('opening');
-    const result = await chrome.runtime.sendMessage({ type: 'OPEN_FALLBACK' }).catch(() => null);
+    const result = await chrome.runtime.sendMessage({ type: 'OPEN_FALLBACK', manual: payload.manual === true }).catch(() => null);
     if (!result?.ok) button.textContent = t('noFallbackRemaining');
     setTimeout(() => void syncOverlay(), 300);
   });

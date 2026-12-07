@@ -384,6 +384,20 @@ assert.deepEqual(openedFallbacks.map((item) => item.url), [
   'https://two.example.org/?q=10.1002%2Finf2.12028',
 ]);
 assert.equal(storage.sd_state.fallbackIndex, 2);
+// A 200 paywall landing page (e.g. Wiley "Get access") may never be classified
+// as ACCESS_DENIED. The human can mark it from the page assistant, which must
+// flip the task into the fallback flow and open the next template.
+storage.freepaper_settings = { fallbackUrlTemplates: ['https://manual.example.org/?doi={DOI}'] };
+storage.sd_state = { taskId: 'manual-fallback-test', status: 'WAITING_MANUAL_PDF', doi: '10.1002/inf2.12028' };
+assert.equal((await context.openNextFallback()).reason, 'no_access_denied_task');
+const manualFallbackState = await context.getFallbackState(storage.sd_state);
+assert.equal(manualFallbackState.available, true);
+assert.equal(manualFallbackState.manual, true);
+assert.equal((await context.openNextFallback({ manual: true })).ok, true);
+assert.equal(storage.sd_state.status, 'ACCESS_DENIED');
+assert.equal(storage.sd_state.stage, 'PURCHASE');
+assert.equal(storage.sd_state.manualFallback, true);
+assert.equal(storage.sd_state.fallbackIndex, 1);
 context.chrome.tabs.create = originalFallbackCreate;
 delete storage.sd_state;
 delete storage.freepaper_settings;

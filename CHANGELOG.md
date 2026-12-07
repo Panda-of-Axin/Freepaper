@@ -7,7 +7,7 @@
 - `Both` now completes the main PDF first and then looks for the SI entry on the same article page, instead of finishing after the main file or saving SI under the main filename.
 - Detects the case where a manually downloaded file during the SI stage is actually the main PDF again, and reports it instead of producing a duplicate `_SI` file.
 - Added a copy-failed-DOIs action to the batch completion panel; it copies only failed rows, in input order, with duplicate DOIs removed.
-- Added optional fallback search URL templates for access-denied pages. The page assistant and task monitor can open the next configured HTTP(S) site with the encoded DOI; forms, credentials, and logins are never automated.
+- Added optional fallback search URL templates for access-denied pages. The page assistant and task monitor can open the next configured HTTP(S) site with the encoded DOI; forms, credentials, and logins are never automated. A page that only shows a 200 paywall landing page (for example Wiley `Get access`) can be marked manually from the assistant, which moves the task into the same fallback flow.
 - Fixed the completion panel so repeated renders update the summary text instead of relying on the last child element.
 
 ## 2.0.5
