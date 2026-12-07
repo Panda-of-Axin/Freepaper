@@ -306,8 +306,8 @@
     <div class="hint" data-i18n="languageHint">Auto follows the browser UI language.</div>
     <div class="settings-options" id="settingsOptions">
       <label class="field-label" for="fallbackUrlTemplates" data-i18n="fallbackTemplates">Fallback search URLs</label>
-      <textarea id="fallbackUrlTemplates" spellcheck="false" data-i18n-placeholder="fallbackTemplatesPlaceholder" placeholder="https://my-library.edu.cn/openurl?doi={DOI}"></textarea>
-      <div class="hint" data-i18n="fallbackTemplatesHint">One ordered URL template per line. {DOI} is URL-encoded. On an access-denied page, use the button to open the next site yourself.</div>
+      <textarea id="fallbackUrlTemplates" spellcheck="false" data-i18n-placeholder="fallbackTemplatesPlaceholder" placeholder="https://my-library.edu.cn/openurl?doi={DOI}&#10;https://publisher.example.org/doi/{DOI_PATH}"></textarea>
+      <div class="hint" data-i18n="fallbackTemplatesHint">One ordered URL template per line. {DOI} is URL-encoded; {DOI_PATH} keeps the slash. On an access-denied page, use the button to open the next site yourself.</div>
     </div>
     <div class="settings-actions">
       <button class="btn btn-primary" id="btnSaveSettings" data-i18n="saveSettings">Save settings</button>

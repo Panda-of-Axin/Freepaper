@@ -1695,9 +1695,11 @@ function parseFallbackTemplates(value) {
   for (const line of String(value || '').split(/\r?\n/)) {
     const template = line.trim();
     if (!template || templates.includes(template)) continue;
-    if (!/\{DOI\}/i.test(template)) return { ok: false, template };
+    if (!/\{DOI(?:_PATH)?\}/i.test(template)) return { ok: false, template };
     try {
-      const parsed = new URL(template.replace(/\{DOI\}/gi, '10.1000%2Ftest'));
+      const parsed = new URL(template
+        .replace(/\{DOI_PATH\}/gi, '10.1000/test')
+        .replace(/\{DOI\}/gi, '10.1000%2Ftest'));
       if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
         return { ok: false, template };
       }

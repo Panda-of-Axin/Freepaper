@@ -369,6 +369,18 @@ assert.deepEqual(Array.from(context.normalizeFallbackTemplates([
 assert.equal(context.buildFallbackUrl(
   'https://lib.example.edu/openurl?doi={DOI}', '10.1002/inf2.12028'
 ), 'https://lib.example.edu/openurl?doi=10.1002%2Finf2.12028');
+// Publisher path-style URLs need the DOI slash preserved: /doi/10.1002/...
+// {DOI} would produce /doi/10.1002%2F..., which Wiley rejects.
+assert.deepEqual(Array.from(context.normalizeFallbackTemplates([
+  'https://publisher.example.org/doi/{DOI_PATH}',
+  'https://no-placeholder.example.org/search',
+])), ['https://publisher.example.org/doi/{DOI_PATH}']);
+assert.equal(context.buildFallbackUrl(
+  'https://publisher.example.org/doi/{DOI_PATH}', '10.1002/inf2.12028'
+), 'https://publisher.example.org/doi/10.1002/inf2.12028');
+assert.equal(context.buildFallbackUrl(
+  'https://publisher.example.org/doi/{DOI}', '10.1002/inf2.12028'
+), 'https://publisher.example.org/doi/10.1002%2Finf2.12028');
 const originalFallbackCreate = context.chrome.tabs.create;
 const openedFallbacks = [];
 context.chrome.tabs.create = async (options) => { openedFallbacks.push(options); return { id: 42 }; };

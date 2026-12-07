@@ -73,9 +73,11 @@ function normalizeFallbackTemplates(values) {
   const templates = [];
   for (const value of (Array.isArray(values) ? values : [])) {
     const template = String(value || '').trim();
-    if (!template || templates.includes(template) || !/\{DOI\}/i.test(template)) continue;
+    if (!template || templates.includes(template) || !/\{DOI(?:_PATH)?\}/i.test(template)) continue;
     try {
-      const parsed = new URL(template.replace(/\{DOI\}/gi, '10.1000%2Ftest'));
+      const parsed = new URL(template
+        .replace(/\{DOI_PATH\}/gi, '10.1000/test')
+        .replace(/\{DOI\}/gi, '10.1000%2Ftest'));
       if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) continue;
     } catch (_) {
       continue;
@@ -89,8 +91,15 @@ function normalizeFallbackTemplates(values) {
 function buildFallbackUrl(template, doi) {
   const normalizedDoi = normalizeBatchDoi(doi);
   if (!normalizedDoi) return '';
+  // {DOI} is fully URL-encoded and suits query parameters. {DOI_PATH} keeps
+  // the slash between the prefix and suffix so publisher path-style URLs such
+  // as /doi/10.1002/... do not turn into /doi/10.1002%2F... (which Wiley and
+  // several other publishers reject).
+  const pathDoi = normalizedDoi.split('/').map((part) => encodeURIComponent(part)).join('/');
   try {
-    const url = new URL(String(template || '').replace(/\{DOI\}/gi, encodeURIComponent(normalizedDoi)));
+    const url = new URL(String(template || '')
+      .replace(/\{DOI_PATH\}/gi, pathDoi)
+      .replace(/\{DOI\}/gi, encodeURIComponent(normalizedDoi)));
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
   } catch (_) {
     return '';

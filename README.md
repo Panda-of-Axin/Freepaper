@@ -83,7 +83,7 @@ The onboarding and quick-start panels include an embedded sample that can be dow
 
 ### Fallback search URLs
 
-When a page reports access denied, Settings accepts an ordered list of HTTP(S) templates containing `{DOI}`, one per line. The page assistant then offers a button that opens the next site in a new tab. A 200 landing page that clearly sells the article (for example Wiley's `Get access`) is not always machine-classifiable, so the assistant also lets the user mark the current page as paywalled and enter the same fallback flow manually. Freepaper never fills forms, submits them, or handles credentials on those sites; the user decides what to do there.
+When a page reports access denied, Settings accepts an ordered list of HTTP(S) templates containing `{DOI}` or `{DOI_PATH}`, one per line. `{DOI}` is fully URL-encoded and suits query strings (`?doi={DOI}`); `{DOI_PATH}` keeps the slash and suits publisher paths (`/doi/{DOI_PATH}`). The page assistant then offers a button that opens the next site in a new tab. A 200 landing page that clearly sells the article (for example Wiley's `Get access`) is not always machine-classifiable, so the assistant also lets the user mark the current page as paywalled and enter the same fallback flow manually. Freepaper never fills forms, submits them, or handles credentials on those sites; the user decides what to do there.
 
 ## Privacy
 
