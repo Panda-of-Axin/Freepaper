@@ -2,7 +2,7 @@
 'use strict';
 const slides=[...document.querySelectorAll('.slide')];
 const mode=new URLSearchParams(location.search).get('mode')||'help';
-const EXAMPLE_CSV='\uFEFFdoi,url,title\r\n10.48550/arXiv.2010.08895,https://arxiv.org/pdf/2010.08895,Fourier Neural Operator for Parametric Partial Differential Equations\r\n,https://ieeexplore.ieee.org/document/9282004,Physics-Informed Neural Networks for Power Systems\r\n10.1002/inf2.12028,https://onlinelibrary.wiley.com/doi/full/10.1002/inf2.12028,Machine learning in materials science\r\n';
+const EXAMPLE_CSV='\uFEFFdoi,url,title,content_mode\r\n10.48550/arXiv.2010.08895,https://arxiv.org/pdf/2010.08895,Fourier Neural Operator for Parametric Partial Differential Equations,main\r\n,https://ieeexplore.ieee.org/document/9282004,Physics-Informed Neural Networks for Power Systems,\r\n10.1002/inf2.12028,https://onlinelibrary.wiley.com/doi/full/10.1002/inf2.12028,Machine learning in materials science,both\r\n';
 let index=0;
 let showAll=false;
 const $=(id)=>document.getElementById(id);

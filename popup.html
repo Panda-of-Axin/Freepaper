@@ -105,6 +105,10 @@
   .paper-item .idx { color: var(--text-muted); width: 18px; flex-shrink: 0; }
   .paper-item .doi { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: 'SF Mono','Consolas',monospace; }
   .paper-item .tag { font-size: 9px; padding: 1px 5px; border-radius: 4px; flex-shrink: 0; margin-left: 4px; }
+  .paper-content-mode { width:58px;flex-shrink:0;padding:2px 1px;border:1px solid var(--border);border-radius:5px;background:#fff;color:var(--text-muted);font-size:9px; }
+  .batch-mode-row { display:flex;align-items:center;gap:7px;padding:7px 14px;background:var(--card);border-bottom:1px solid var(--border);font-size:11px;color:var(--text-muted); }
+  .batch-mode-row label { flex:1; }
+  .batch-mode-row select { width:112px;padding:5px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text);font-size:11px; }
   .tag-done { background: var(--green-bg); color: var(--green); }
   .tag-login { background: var(--yellow-bg); color: var(--yellow); }
   .tag-fail { background: var(--red-bg); color: var(--red); }
@@ -150,11 +154,12 @@
   .settings-title { font-size:14px;font-weight:700;color:var(--text); }
   .settings-subtitle { margin-top:3px;font-size:10px;line-height:1.5;color:var(--text-muted); }
   .settings-panel label.field-label { display:block;font-size:11px;font-weight:600;color:var(--text-muted);margin-bottom:5px; }
-  .settings-panel input[type="text"], .settings-panel select {
+  .settings-panel input[type="text"], .settings-panel select, .settings-panel textarea {
     width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:7px;
     font-size:12px;margin-bottom:8px;outline:none;background:#fff;color:var(--text);
   }
-  .settings-panel input[type="text"]:focus, .settings-panel select:focus { border-color:var(--blue);box-shadow:0 0 0 2px rgba(37,99,235,.10); }
+  .settings-panel textarea { min-height:84px;resize:vertical;line-height:1.5;font-family:'SF Mono','Consolas',monospace;font-size:10px; }
+  .settings-panel input[type="text"]:focus, .settings-panel select:focus, .settings-panel textarea:focus { border-color:var(--blue);box-shadow:0 0 0 2px rgba(37,99,235,.10); }
   .settings-panel .hint { font-size:10px;color:var(--text-muted);margin-top:-4px;margin-bottom:8px; }
   .settings-options { margin-top:8px; }
   .settings-actions { display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px; }
@@ -177,7 +182,7 @@
     <img src="icons/icon48.png" alt="Freepaper">
     <div>
       <h1>Freepaper</h1>
-      <div class="version" data-i18n="versionLabel">v2.0.5 · Academic PDF workflow</div>
+      <div class="version" data-i18n="versionLabel">v2.0.6 · Academic PDF workflow</div>
     </div>
   </div>
   <button class="header-refresh" id="btnRefresh" type="button" title="Refresh status" data-i18n-title="refreshStatus">↻</button>
@@ -258,6 +263,14 @@
       <span style="font-size:10px;color:var(--text-muted);" id="fileHint"></span>
     </div>
   </div>
+  <div class="batch-mode-row">
+    <label for="bulkContentMode" data-i18n="bulkContentMode">Download for every paper</label>
+    <select id="bulkContentMode">
+      <option value="main" data-i18n="contentMode_main">Main text</option>
+      <option value="si" data-i18n="contentMode_si">SI</option>
+      <option value="both" data-i18n="contentMode_both">Both</option>
+    </select>
+  </div>
   <div class="paper-list" id="paperList"></div>
   <div class="btn-actions">
     <button class="btn btn-primary" id="btnStartBatch" data-i18n="startBatch">▶ Start batch download</button>
@@ -291,7 +304,11 @@
       <option value="en" data-i18n="languageEnglish">English</option>
     </select>
     <div class="hint" data-i18n="languageHint">Auto follows the browser UI language.</div>
-    <div class="settings-options" id="settingsOptions"></div>
+    <div class="settings-options" id="settingsOptions">
+      <label class="field-label" for="fallbackUrlTemplates" data-i18n="fallbackTemplates">Fallback search URLs</label>
+      <textarea id="fallbackUrlTemplates" spellcheck="false" data-i18n-placeholder="fallbackTemplatesPlaceholder" placeholder="https://my-library.edu.cn/openurl?doi={DOI}"></textarea>
+      <div class="hint" data-i18n="fallbackTemplatesHint">One ordered URL template per line. {DOI} is URL-encoded. On an access-denied page, use the button to open the next site yourself.</div>
+    </div>
     <div class="settings-actions">
       <button class="btn btn-primary" id="btnSaveSettings" data-i18n="saveSettings">Save settings</button>
       <button class="btn btn-outline" id="btnCancelSettings" type="button" data-i18n="cancel">Cancel</button>

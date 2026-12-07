@@ -49,7 +49,7 @@ const chrome = {
   },
 };
 const context = vm.createContext({
-  chrome, console, URL, URLSearchParams, TextDecoder, TextEncoder, Uint8Array, Blob,
+  chrome, console, URL, URLSearchParams, TextDecoder, TextEncoder, Uint8Array, Blob, Response, DecompressionStream,
   setTimeout, clearTimeout, setInterval: () => 0, clearInterval,
   getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
   fetch: async () => { throw new Error('disabled in tests'); },
@@ -59,6 +59,11 @@ const context = vm.createContext({
     querySelector: () => null, querySelectorAll: () => [],
   },
 });
+context.importScripts = (...files) => {
+  for (const file of files) {
+    vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context, { filename: file });
+  }
+};
 vm.runInContext(source, context, { filename: 'background.js' });
 
 assert.equal(context.isPublisherPdfEndpoint('https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber=9282004', 'ieee'), true);
@@ -266,5 +271,140 @@ context.document = {
 };
 assert.equal(context.detectSdPageState('cnki').type, 'ACCOUNT_AUTH_REQUIRED',
   'a visible CNKI login form must pause for login instead of ending the batch');
+
+// Issue #5: ACS main papers can contain an "S Supporting Information" badge.
+assert.equal(context.FreepaperPdfInspector.classifyFirstPageText(
+  'S Supporting Information\nA Main Article Title\nACS Materials Au'
+), 'unknown', 'an ACS header badge must not be treated as an SI first-page heading');
+assert.equal(context.FreepaperPdfInspector.classifyFirstPageText(
+  '\n Supporting Information\nExperimental procedures'
+), 'si');
+assert.equal(context.FreepaperPdfInspector.classifyFirstPageText(
+  'Supplementary Material\nAppendix A'
+), 'si');
+assert.equal(context.FreepaperPdfInspector.classifyFirstPageText(
+  'Supplementary Materials for\nA Study of Something'
+), 'si', 'Science-style "Supplementary Materials for" must be recognized');
+assert.equal(context.FreepaperPdfInspector.classifyFirstPageText(
+  'Electronic Supplementary Material (ESI) for Chemical Science\nThis journal is © The Royal Society of Chemistry 2023'
+), 'si', 'RSC electronic SI headers must be recognized');
+assert.equal(context.FreepaperPdfInspector.candidateKind(
+  'https://acs.figshare.com/ndownloader/files/123456', 'Supporting Information', 'A'
+), 'si');
+assert.equal(context.FreepaperPdfInspector.candidateKind(
+  'https://www.sciencedirect.com/science/article/pii/S0001/pdfft?download=true', 'View PDF', 'A'
+), 'main');
+assert.equal(context.FreepaperPdfInspector.candidateKind(
+  'https://ars.els-cdn.com/content/image/1-s2.0-S0001-mmc1.pdf', '', 'A'
+), 'si');
+// Real URL shapes from the papers reported in issue #5.
+assert.equal(context.FreepaperPdfInspector.candidateKind(
+  'https://www.science.org/doi/suppl/10.1126/science.aar5169/suppl_file/aar5169_sm.pdf', 'Supplementary Materials', 'A'
+), 'si');
+assert.equal(context.FreepaperPdfInspector.candidateKind(
+  'https://www.rsc.org/suppdata/d2/dd/d2dd00015f/d2dd00015f1.pdf', '', 'A'
+), 'si');
+assert.equal(context.FreepaperPdfInspector.candidateKind(
+  'https://pubs.acs.org/doi/suppl/10.1021/acs.jcim.7b00622/suppl_file/ci7b00622_si_001.pdf', '', 'A'
+), 'si');
+assert.equal(context.FreepaperPdfInspector.candidateKind(
+  'https://static-content.springer.com/esm/art%3A10.1038%2Fs41586-020-2649-2/MediaObjects/41586_2020_2649_MOESM1_ESM.pdf', '', 'A'
+), 'si');
+assert.equal(context.FreepaperPdfInspector.candidateKind(
+  'https://pubs.rsc.org/en/content/articlepdf/2023/sc/d3sc01604h', 'PDF', 'A'
+), 'main', 'the RSC article PDF is main text even when the paper also has suppdata');
+assert.equal(context.FreepaperPdfInspector.candidateKind(
+  'https://pubs.acs.org/doi/pdf/10.1021/acs.jcim.7b00622', '', 'A'
+), 'main');
+
+const siPdf = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<< >>\nstream\nBT (Supporting Information) Tj ET\nendstream\nendobj\n%%EOF');
+const acsMainPdf = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<< >>\nstream\nBT (S Supporting Information) Tj ET\nendstream\nendobj\n%%EOF');
+const inspectedSi = await context.FreepaperPdfInspector.inspectPdfBlob(new Blob([siPdf]));
+assert.equal(inspectedSi.isPdf, true);
+assert.equal(inspectedSi.kindHint, 'si', 'uncompressed first-page text streams must be inspected');
+assert.equal((await context.FreepaperPdfInspector.inspectPdfBlob(new Blob([acsMainPdf]))).kindHint, 'unknown');
+assert.equal(context.taskPdfFilename({ title: 'A paper', contentMode: 'main' }), 'A paper.pdf');
+assert.equal(context.taskPdfFilename({ title: 'A paper', contentMode: 'both', contentPhase: 'si' }), 'SI/A paper_SI.pdf');
+assert.equal(context.buildDownloadRelativePath('freepaper', 'SI/A paper_SI.pdf'), 'freepaper/SI/A paper_SI.pdf');
+
+const originalFetchForKind = context.fetch;
+context.fetch = async () => new Response(siPdf, { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+assert.equal((await context.verifyRemotePdfHeader('https://example.org/si.pdf', 'main')).reason, 'UNEXPECTED_SI',
+  'a detected SI PDF must be rejected before a main-only download starts');
+context.fetch = async () => new Response(acsMainPdf, { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+assert.equal((await context.verifyRemotePdfHeader('https://example.org/main.pdf', 'main')).ok, true,
+  'an ACS main PDF with an SI badge must remain downloadable');
+context.fetch = originalFetchForKind;
+
+const originalBothTabsGet = context.chrome.tabs.get;
+const originalBothExecute = context.chrome.scripting.executeScript;
+context.chrome.tabs.get = async () => ({ id: 8, url: 'https://example.org/article', status: 'complete' });
+context.chrome.scripting.executeScript = async () => [];
+storage.sd_state = {
+  taskId: 'both-test', batchJobId: 'batch-both', batchIndex: 0,
+  title: 'Both paper', doi: '10.1000/test', contentMode: 'both', contentPhase: 'main',
+  provider: 'generic', status: 'PDF_READY', articleTabId: 8, activeTabId: 8,
+};
+const advanced = await context.completeSdDownload(storage.sd_state, { filename: 'freepaper/Both paper.pdf', fileSize: 100 });
+assert.equal(advanced.advancedToSi, true);
+assert.equal(storage.sd_state.contentPhase, 'si');
+assert.notEqual(storage.sd_state.status, 'DONE', 'Both must not finish after only the main PDF');
+await context.completeSdDownload(storage.sd_state, { filename: 'freepaper/SI/Both paper_SI.pdf', fileSize: 50 });
+assert.equal(storage.sd_state.status, 'DONE');
+assert.equal(storage.sd_state.filename, 'freepaper/Both paper.pdf | freepaper/SI/Both paper_SI.pdf');
+assert.equal(storage.sd_state.fileSize, 150);
+context.chrome.tabs.get = originalBothTabsGet;
+context.chrome.scripting.executeScript = originalBothExecute;
+delete storage.sd_state;
+
+// Issue #6: configured templates are ordered, DOI-encoded, and opened without form automation.
+assert.deepEqual(Array.from(context.normalizeFallbackTemplates([
+  'https://lib.example.edu/openurl?doi={DOI}',
+  'javascript:alert({DOI})',
+  'https://portal.example.org/search?q={DOI}',
+])), [
+  'https://lib.example.edu/openurl?doi={DOI}',
+  'https://portal.example.org/search?q={DOI}',
+]);
+assert.equal(context.buildFallbackUrl(
+  'https://lib.example.edu/openurl?doi={DOI}', '10.1002/inf2.12028'
+), 'https://lib.example.edu/openurl?doi=10.1002%2Finf2.12028');
+const originalFallbackCreate = context.chrome.tabs.create;
+const openedFallbacks = [];
+context.chrome.tabs.create = async (options) => { openedFallbacks.push(options); return { id: 42 }; };
+storage.freepaper_settings = { fallbackUrlTemplates: [
+  'https://one.example.org/?doi={DOI}', 'https://two.example.org/?q={DOI}',
+] };
+storage.sd_state = { taskId: 'fallback-test', status: 'ACCESS_DENIED', doi: '10.1002/inf2.12028' };
+assert.equal((await context.openNextFallback()).ok, true);
+assert.equal((await context.openNextFallback()).ok, true);
+assert.equal((await context.openNextFallback()).reason, 'no_fallback_remaining');
+assert.deepEqual(openedFallbacks.map((item) => item.url), [
+  'https://one.example.org/?doi=10.1002%2Finf2.12028',
+  'https://two.example.org/?q=10.1002%2Finf2.12028',
+]);
+assert.equal(storage.sd_state.fallbackIndex, 2);
+context.chrome.tabs.create = originalFallbackCreate;
+delete storage.sd_state;
+delete storage.freepaper_settings;
+
+// Issue #4: only failed rows are copied, in input order, without duplicate DOIs.
+const popupSource = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+const copyHelperSource = [
+  popupSource.slice(popupSource.indexOf('function normalizeDoiValue('), popupSource.indexOf('function extractDoiFromText(')),
+  popupSource.slice(popupSource.indexOf('function extractDoiFromText('), popupSource.indexOf('function normalizeArxivId(')),
+  popupSource.slice(popupSource.indexOf('function failedBatchDois()'), popupSource.indexOf('async function copyFailedDois()')),
+].join('\n');
+const copyContext = vm.createContext({
+  batchPapers: [
+    { status: 'failed', doi: 'https://doi.org/10.1000/B' },
+    { status: 'done', doi: '10.1000/A' },
+    { status: 'needs_login', doi: '10.1000/C' },
+    { status: 'failed', doi: '10.1000/b' },
+    { status: 'failed', url: 'https://doi.org/10.1000/D' },
+  ],
+});
+vm.runInContext(`${copyHelperSource}\nthis.copiedDois = failedBatchDois();`, copyContext);
+assert.deepEqual(Array.from(copyContext.copiedDois), ['10.1000/b', '10.1000/d']);
 
 console.log('Freepaper targeted regression tests passed.');

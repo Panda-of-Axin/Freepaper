@@ -190,6 +190,8 @@ function renderOverlay(payload) {
     status: desiredOverlay.status || '',
     message: desiredOverlay.message || '',
     doi: desiredOverlay.doi || '',
+    fallbackAvailable: desiredOverlay.available === true,
+    fallbackRemaining: desiredOverlay.remaining || 0,
     updatedAt: desiredOverlay.updatedAt || 0,
   });
   const existingHost = document.getElementById(OVERLAY_ID);
@@ -240,6 +242,7 @@ function renderOverlay(payload) {
       button { box-sizing:border-box;border:0;border-radius:8px;padding:9px 11px;cursor:pointer;font-size:12px;font-weight:650; }
       button:disabled { opacity:.65;cursor:wait; }
       .primary { grid-column:1 / -1;background:#2563eb;color:#fff; }
+      .fallback { grid-column:1 / -1;background:#ecfeff;color:#0e7490;border:1px solid #a5f3fc; }
       .secondary { background:#e2e8f0;color:#1e293b; }
       .danger { background:#fee2e2;color:#b91c1c; }
     </style>
@@ -253,6 +256,7 @@ function renderOverlay(payload) {
       <div class="hint">${escapeHtml(payload.hint || t('overlayHint'))}</div>
       <div class="actions">
         <button class="primary" id="fp-continue">${escapeHtml(payload.primaryLabel || t('continueChecking'))}</button>
+        ${payload.available ? `<button class="fallback" id="fp-fallback">${escapeHtml(t('openNextFallback', { remaining: payload.remaining || 1 }))}</button>` : ''}
         <button class="secondary" id="fp-skip">${t('skipPaper')}</button>
         <button class="danger" id="fp-stop">${t('stopAll')}</button>
       </div>
@@ -268,6 +272,14 @@ function renderOverlay(payload) {
     button.disabled = true;
     button.textContent = t('waitingStable');
     await chrome.runtime.sendMessage({ type: 'SD_CONTINUE' }).catch(() => null);
+    setTimeout(() => void syncOverlay(), 300);
+  });
+  host.shadowRoot.getElementById('fp-fallback')?.addEventListener('click', async () => {
+    const button = host.shadowRoot.getElementById('fp-fallback');
+    button.disabled = true;
+    button.textContent = t('opening');
+    const result = await chrome.runtime.sendMessage({ type: 'OPEN_FALLBACK' }).catch(() => null);
+    if (!result?.ok) button.textContent = t('noFallbackRemaining');
     setTimeout(() => void syncOverlay(), 300);
   });
   host.shadowRoot.getElementById('fp-skip').addEventListener('click', async () => {

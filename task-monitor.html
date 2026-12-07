@@ -25,6 +25,7 @@
     button { border:0;border-radius:9px;padding:10px 9px;font-size:12px;font-weight:700;cursor:pointer; }
     button:disabled { opacity:.55;cursor:not-allowed; }
     .primary { grid-column:1/-1;background:#2563eb;color:#fff; }
+    .fallback { grid-column:1/-1;background:#ecfeff;color:#0e7490;border:1px solid #a5f3fc; }
     .focus { grid-column:1/-1;background:#eef2ff;color:#3730a3; }
     .secondary { background:#e2e8f0;color:#1e293b; }
     .danger { background:#fee2e2;color:#b91c1c; }
@@ -43,6 +44,7 @@
       <div class="current" id="stageInstruction" style="display:none"></div>
       <div class="actions">
         <button class="primary" id="btnContinue" data-i18n="continueChecking">I’m done, continue checking</button>
+        <button class="fallback" id="btnFallback" style="display:none">Open next fallback site</button>
         <button class="focus" id="btnFocus" data-i18n="taskPage">Go to task page</button>
         <button class="secondary" id="btnPause" data-i18n="pauseBatch">Pause batch</button>
         <button class="secondary" id="btnSkip" data-i18n="skipPaper">Skip current paper</button>

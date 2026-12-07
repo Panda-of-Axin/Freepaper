@@ -49,6 +49,8 @@ let isBatchRunning = false;
 let showSettings = false;
 let downloadFolder = 'freepaper';
 let autoOpenTaskMonitorOnChallenge = true;
+let fallbackUrlTemplates = [];
+let bulkContentMode = 'main';
 let lastBatchUpdatedAt = -1;
 let lastSdUpdatedAt = -1;
 let lastParseStats = {
@@ -57,7 +59,7 @@ let lastParseStats = {
 };
 let latestTaskSnapshot = { batch: null, sd: null, monitorOpen: false };
 const QUICK_START_KEY = 'freepaper_quick_start_dismissed_v147';
-const EXAMPLE_CSV_TEXT = '\uFEFFdoi,url,title\r\n10.48550/arXiv.2010.08895,https://arxiv.org/pdf/2010.08895,Fourier Neural Operator for Parametric Partial Differential Equations\r\n,https://ieeexplore.ieee.org/document/9282004,Physics-Informed Neural Networks for Power Systems\r\n10.1002/inf2.12028,https://onlinelibrary.wiley.com/doi/full/10.1002/inf2.12028,Machine learning in materials science\r\n';
+const EXAMPLE_CSV_TEXT = '\uFEFFdoi,url,title,content_mode\r\n10.48550/arXiv.2010.08895,https://arxiv.org/pdf/2010.08895,Fourier Neural Operator for Parametric Partial Differential Equations,main\r\n,https://ieeexplore.ieee.org/document/9282004,Physics-Informed Neural Networks for Power Systems,\r\n10.1002/inf2.12028,https://onlinelibrary.wiley.com/doi/full/10.1002/inf2.12028,Machine learning in materials science,both\r\n';
 
 // =========================================================================
 // Init
@@ -73,11 +75,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     $('downloadFolder').value = downloadFolder;
   }
   autoOpenTaskMonitorOnChallenge = settings.freepaper_settings?.autoOpenTaskMonitorOnChallenge !== false;
+  fallbackUrlTemplates = Array.isArray(settings.freepaper_settings?.fallbackUrlTemplates)
+    ? settings.freepaper_settings.fallbackUrlTemplates
+    : [];
   const quickStartState = await chrome.storage.local.get(QUICK_START_KEY);
   if ($('quickStartCard')) $('quickStartCard').style.display = quickStartState[QUICK_START_KEY] ? 'none' : 'block';
   $('footerText').textContent = t('footerPath', { folder: downloadFolder });
   ensureGlobalTaskControl();
   ensureEnhancedSettingsControl();
+  if ($('fallbackUrlTemplates')) $('fallbackUrlTemplates').value = fallbackUrlTemplates.join('\n');
   document.querySelectorAll('.panel').forEach((panel) => panel.style.removeProperty('display'));
 
   document.querySelectorAll('.tab').forEach(tab => {
@@ -89,6 +95,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('fileInput').addEventListener('change', handleFileLoad);
   $('btnStartBatch').addEventListener('click', startBatch);
   $('btnClearBatch').addEventListener('click', clearBatch);
+  $('bulkContentMode')?.addEventListener('change', (event) => {
+    if (isBatchRunning) return;
+    bulkContentMode = normalizeContentMode(event.target.value);
+    batchPapers.forEach((paper) => { paper.contentMode = bulkContentMode; });
+    renderBatchList();
+  });
   $('btnRefresh')?.addEventListener('click', async () => {
     $('btnRefresh').style.transform = 'rotate(360deg)';
     $('btnRefresh').style.transition = 'transform 0.5s';
@@ -205,14 +217,66 @@ async function downloadExampleCsv() {
   }
 }
 
+async function copyTextToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    // 某些环境会拒绝 Clipboard API；退回到临时 textarea，保证按钮仍可用。
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.cssText = 'position:fixed;left:-9999px;top:0;';
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
 async function copyExampleCsv() {
   const button = $('btnCopyExampleCsv');
-  await navigator.clipboard.writeText(EXAMPLE_CSV_TEXT.replace(/^\uFEFF/, '')).catch(() => null);
+  await copyTextToClipboard(EXAMPLE_CSV_TEXT.replace(/^\uFEFF/, ''));
   if (button) {
     const original = t('copyExampleCsv');
     button.textContent = t('copied');
     setTimeout(() => { if (button) button.textContent = original; }, 1200);
   }
+}
+
+function failedBatchDois() {
+  const seen = new Set();
+  const dois = [];
+  for (const paper of batchPapers) {
+    if (paper?.status !== 'failed') continue;
+    const doi = normalizeDoiValue(paper.doi) || extractDoiFromText(paper.url || '');
+    if (!doi || seen.has(doi)) continue;
+    seen.add(doi);
+    dois.push(doi);
+  }
+  return dois;
+}
+
+async function copyFailedDois() {
+  const button = $('btnCopyFailedDois');
+  const dois = failedBatchDois();
+  if (!dois.length) {
+    if (button) button.textContent = t('noFailedDois');
+    return;
+  }
+  try {
+    const copied = await copyTextToClipboard(dois.join('\n'));
+    if (button) button.textContent = copied ? t('copiedDoiCount', { count: dois.length }) : t('copyFailedDoisError');
+  } catch (_) {
+    if (button) button.textContent = t('copyFailedDoisError');
+  }
+  setTimeout(() => {
+    if (button) button.textContent = t('copyFailedDois');
+  }, 1500);
 }
 
 async function syncPersistentTaskState(force = false) {
@@ -1033,6 +1097,10 @@ function parsePaperList(text) {
     inputRecords++;
     const title = getColumn('title');
     if (title) allTitles.add(title.trim().toLowerCase());
+    const requestedContentMode = normalizeContentMode(
+      getColumn('content_mode') || getColumn('contentmode') || getColumn('mode'),
+    );
+    const hasExplicitContentMode = Boolean(getColumn('content_mode') || getColumn('contentmode') || getColumn('mode'));
     const key = canonicalDocumentKey(doi, urls);
     if (!key) continue;
 
@@ -1047,8 +1115,11 @@ function parsePaperList(text) {
         caseIds: [],
         urlTypes: [],
         expectedResults: [],
+        contentMode: hasExplicitContentMode ? requestedContentMode : bulkContentMode,
       };
       groups.set(key, group);
+    } else if (hasExplicitContentMode) {
+      group.contentMode = requestedContentMode;
     }
     if (!group.title && title) group.title = title;
     group.sourceCount += 1;
@@ -1086,6 +1157,17 @@ function paperDisplayTooltip(paper) {
   return [paper?.title, paper?.doi, paper?.url].filter(Boolean).join('\n') || t('unknownPaper');
 }
 
+function normalizeContentMode(value) {
+  const mode = String(value || '').trim().toLowerCase();
+  if (['si', 'supp', 'suppl', 'supplement', 'supplementary', 'supporting'].includes(mode)) return 'si';
+  if (['both', 'all', 'main+si', 'si+main'].includes(mode)) return 'both';
+  return 'main';
+}
+
+function contentModeLabel(mode) {
+  return t(`contentMode_${normalizeContentMode(mode)}`);
+}
+
 function renderBatchList() {
   const list = $('paperList');
   list.replaceChildren();
@@ -1097,6 +1179,22 @@ function renderBatchList() {
     row.appendChild(createElement('span', { className: 'idx', text: index + 1 }));
     const identifier = paperDisplayName(paper);
     row.appendChild(createElement('span', { className: 'doi', text: identifier, title: paperDisplayTooltip(paper) }));
+
+    const modeSelect = createElement('select', {
+      className: 'paper-content-mode',
+      title: t('paperContentModeHint'),
+    });
+    for (const mode of ['main', 'si', 'both']) {
+      const option = createElement('option', { text: contentModeLabel(mode) });
+      option.value = mode;
+      option.selected = normalizeContentMode(paper.contentMode) === mode;
+      modeSelect.appendChild(option);
+    }
+    modeSelect.disabled = isBatchRunning;
+    modeSelect.addEventListener('change', () => {
+      paper.contentMode = normalizeContentMode(modeSelect.value);
+    });
+    row.appendChild(modeSelect);
 
     let tag = '';
     let tagClass = '';
@@ -1198,8 +1296,12 @@ async function startBatch() {
 
   const response = await chrome.runtime.sendMessage({
     command: 'batch_start',
-    papers: batchPapers,
+    papers: batchPapers.map((paper) => ({
+      ...paper,
+      contentMode: normalizeContentMode(paper.contentMode || bulkContentMode),
+    })),
     folder: downloadFolder,
+    defaultContentMode: bulkContentMode,
   });
   if (!response?.ok) {
     isBatchRunning = false;
@@ -1216,6 +1318,11 @@ function renderBatchProgress(state) {
   if (!state) return;
   isBatchRunning = Boolean(state.running);
   batchPapers = state.papers || [];
+  bulkContentMode = normalizeContentMode(state.defaultContentMode || bulkContentMode);
+  if ($('bulkContentMode')) {
+    $('bulkContentMode').value = bulkContentMode;
+    $('bulkContentMode').disabled = isBatchRunning;
+  }
   renderBatchList();
 
   if (state.running) {
@@ -1282,26 +1389,35 @@ function renderBatchProgress(state) {
     }
 
     // 导出报告区域
+    const failedDois = failedBatchDois();
     if (!$('exportArea')) {
       const area = document.createElement('div');
       area.id = 'exportArea';
       area.className = 'export-area';
       area.innerHTML = `
         <div class="title">${t('downloadComplete')}</div>
-        <div style="font-size:11px;color:var(--text-muted);margin-bottom:8px;">
+        <div id="exportSummaryText" style="font-size:11px;color:var(--text-muted);margin-bottom:8px;">
           ${t('completionSummary', { total: state.total, done, failed, login: needsLogin })}
         </div>
         <button class="btn btn-primary" style="width:100%;margin-bottom:4px;" id="btnExportCsvAction">
           ${t('exportCsv')}
         </button>
+        <button class="btn btn-outline" style="width:100%;" id="btnCopyFailedDois">
+          ${t('copyFailedDois')}
+        </button>
       `;
       let insertAfter = $('btnRetryFailed') || $('paperList');
       insertAfter.after(area);
       $('btnExportCsvAction').addEventListener('click', exportSummaryCsv);
+      $('btnCopyFailedDois').addEventListener('click', copyFailedDois);
     } else {
       // 更新已有区域
-      $('exportArea').querySelector('div:last-child').textContent =
+      $('exportSummaryText').textContent =
         `${t('completionSummary', { total: state.total, done, failed, login: needsLogin })}`;
+    }
+    if ($('btnCopyFailedDois')) {
+      $('btnCopyFailedDois').style.display = failedDois.length ? 'block' : 'none';
+      $('btnCopyFailedDois').textContent = t('copyFailedDois');
     }
   }
 }
@@ -1339,7 +1455,7 @@ function showSummaryTable(statuses) {
 
 function exportSummaryCsv() {
   const header = [
-    'status', 'doi', 'title', 'selected_url', 'filename', 'source_count',
+    'status', 'doi', 'title', 'content_mode', 'selected_url', 'filename', 'source_count',
     'duplicates_merged', 'case_ids', 'url_types', 'expected_results', 'candidate_urls', 'error',
   ];
   const rows = [header.map(csvCell).join(',')];
@@ -1351,6 +1467,7 @@ function exportSummaryCsv() {
       status,
       paper.doi || '',
       paper.title || '',
+      normalizeContentMode(paper.contentMode),
       paper.url || '',
       paper.filename || '',
       String(paper.sourceCount || 1),
@@ -1512,6 +1629,7 @@ function setSettingsOpen(open) {
     if ($('languageSelect')) $('languageSelect').value = FreepaperI18n.getLanguageMode();
     const checkbox = $('autoOpenTaskMonitorOnChallenge');
     if (checkbox) checkbox.checked = autoOpenTaskMonitorOnChallenge;
+    if ($('fallbackUrlTemplates')) $('fallbackUrlTemplates').value = fallbackUrlTemplates.join('\n');
     requestAnimationFrame(() => $('downloadFolder')?.focus());
   }
 }
@@ -1533,16 +1651,43 @@ function normalizeDownloadFolder(value) {
   return folder.slice(0, 120) || 'freepaper';
 }
 
+function parseFallbackTemplates(value) {
+  const templates = [];
+  for (const line of String(value || '').split(/\r?\n/)) {
+    const template = line.trim();
+    if (!template || templates.includes(template)) continue;
+    if (!/\{DOI\}/i.test(template)) return { ok: false, template };
+    try {
+      const parsed = new URL(template.replace(/\{DOI\}/gi, '10.1000%2Ftest'));
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+        return { ok: false, template };
+      }
+    } catch (_) {
+      return { ok: false, template };
+    }
+    templates.push(template);
+    if (templates.length >= 20) break;
+  }
+  return { ok: true, templates };
+}
+
 async function saveSettings() {
   downloadFolder = normalizeDownloadFolder($('downloadFolder')?.value);
   if ($('downloadFolder')) $('downloadFolder').value = downloadFolder;
   autoOpenTaskMonitorOnChallenge = $('autoOpenTaskMonitorOnChallenge')?.checked === true;
+  const parsedFallbacks = parseFallbackTemplates($('fallbackUrlTemplates')?.value || '');
+  if (!parsedFallbacks.ok) {
+    alert(t('fallbackTemplateInvalid', { template: parsedFallbacks.template }));
+    return;
+  }
+  fallbackUrlTemplates = parsedFallbacks.templates;
   const language = $('languageSelect')?.value || 'auto';
   const current = await chrome.storage.local.get('freepaper_settings');
   const nextSettings = {
     ...(current.freepaper_settings || {}),
     downloadFolder,
     autoOpenTaskMonitorOnChallenge,
+    fallbackUrlTemplates,
     language,
   };
   await chrome.storage.local.set({ freepaper_settings: nextSettings });

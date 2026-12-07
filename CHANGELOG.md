@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.6
+
+- Added per-batch and per-paper content selection (`main`, `si`, `both`), including an optional `content_mode` CSV column. Supporting Information is saved as `SI/<title>_SI.pdf`.
+- Added a first-page PDF text inspector so a file whose first page is a Supporting Information heading is never accepted as main text. ACS main articles that carry an `S Supporting Information` badge are not misclassified.
+- `Both` now completes the main PDF first and then looks for the SI entry on the same article page, instead of finishing after the main file or saving SI under the main filename.
+- Detects the case where a manually downloaded file during the SI stage is actually the main PDF again, and reports it instead of producing a duplicate `_SI` file.
+- Added a copy-failed-DOIs action to the batch completion panel; it copies only failed rows, in input order, with duplicate DOIs removed.
+- Added optional fallback search URL templates for access-denied pages. The page assistant and task monitor can open the next configured HTTP(S) site with the encoded DOI; forms, credentials, and logins are never automated.
+- Fixed the completion panel so repeated renders update the summary text instead of relying on the last child element.
+
 ## 2.0.5
 
 - Fixed Chinese DOI resolution pages at `chndoi.org/Resolution/Handler` being treated as final article pages and closed as failures after a short pause.

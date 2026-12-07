@@ -26,7 +26,8 @@
 - Provide a popup control center, one reusable task-monitor window, and a draggable page assistant;
 - Pause, resume, skip, stop, and retry failed/login-required papers;
 - Embed a downloadable and copyable example CSV;
-- Export a basic CSV result report;
+- Choose main text, Supporting Information, or both per batch or per paper, without saving an SI file as the main PDF;
+- Export a basic CSV result report and copy the DOIs that failed;
 - Support English, Simplified Chinese, and Auto language selection.
 
 ## Why Freepaper works this way
@@ -77,6 +78,12 @@ A shared state machine now distinguishes article pages, clear PDF actions, insti
 ### Example CSV
 
 The onboarding and quick-start panels include an embedded sample that can be downloaded or copied. CSV, TSV, and TXT are supported; XLSX is not imported directly.
+
+`content_mode` is optional and accepts `main`, `si`, or `both`. Rows without it use the batch-level selection; a per-row value overrides it. Supporting Information is saved as `SI/<title>_SI.pdf`, and a file whose first page is a Supporting Information heading is never accepted as main text.
+
+### Fallback search URLs
+
+When a page reports access denied, Settings accepts an ordered list of HTTP(S) templates containing `{DOI}`, one per line. The page assistant then offers a button that opens the next site in a new tab. Freepaper never fills forms, submits them, or handles credentials on those sites; the user decides what to do there.
 
 ## Privacy
 

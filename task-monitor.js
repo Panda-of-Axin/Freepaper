@@ -52,6 +52,10 @@ function render(snapshot, force = false) {
 
   const terminal = !sd || ['DONE', 'FAILED', 'STOPPED'].includes(sd.status);
   const manual = Boolean(sd && MANUAL_STATUSES.has(sd.status));
+  const fallbackAvailable = sd?.status === 'ACCESS_DENIED' && snapshot?.fallback?.available === true;
+  $('btnFallback').style.display = fallbackAvailable ? 'block' : 'none';
+  $('btnFallback').disabled = !fallbackAvailable;
+  if (fallbackAvailable) $('btnFallback').textContent = t('openNextFallback', { remaining: snapshot.fallback.remaining || 1 });
   $('btnContinue').disabled = !manual;
   $('btnContinue').style.display = manual ? 'block' : 'none';
   if (manual) {
@@ -124,6 +128,13 @@ async function init() {
   });
   $('btnFocus').addEventListener('click', async () => {
     await chrome.runtime.sendMessage({ type: 'FOCUS_TASK_TAB' }).catch(() => null);
+  });
+  $('btnFallback').addEventListener('click', async () => {
+    $('btnFallback').disabled = true;
+    $('btnFallback').textContent = t('opening');
+    const result = await chrome.runtime.sendMessage({ type: 'OPEN_FALLBACK' }).catch(() => null);
+    if (!result?.ok) $('btnFallback').textContent = t('noFallbackRemaining');
+    await sync(true);
   });
   $('btnPause').addEventListener('click', async () => {
     const snapshot = await chrome.runtime.sendMessage({ type: 'GET_TASK_SNAPSHOT' }).catch(() => null);

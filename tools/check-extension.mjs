@@ -12,7 +12,7 @@ function requireFile(relativePath) {
 }
 
 for (const file of [
-  'background.js', 'content.js', 'i18n.js', 'popup.html', 'popup.js',
+  'background.js', 'pdf-inspector.js', 'content.js', 'i18n.js', 'popup.html', 'popup.js',
   'task-monitor.html', 'task-monitor.js', 'onboarding.html', 'onboarding.js',
   'examples/freepaper-example.csv', 'docs/CODE_AUDIT.md', 'docs/VALIDATION.md',
   'docs/RELEASE_CHECKLIST.md', 'docs/RELEASE_PROCESS.md', 'CHANGELOG.md',
@@ -80,6 +80,7 @@ for (const requiredMarker of [
   'ACCOUNT_AUTH_REQUIRED', 'canonicalizePublisherPdfUrl', 'tryStartPageContextPdfDownload',
   'CONTEXT_BOUND_PDF_URL', 'waiting_login', 'shouldUseRecoverablePublisherHandoff',
   'isDoiResolverUrl', 'isChnDoiMultipleResolverUrl', 'chooseDoiResolverTarget',
+  "importScripts('pdf-inspector.js')", 'contentMode',
 ]) if (!background.includes(requiredMarker)) errors.push(`Publisher-routing marker missing from background.js: ${requiredMarker}`);
 
 if (!background.includes('version: chrome.runtime.getManifest().version')) errors.push('background build_info must read version from manifest');

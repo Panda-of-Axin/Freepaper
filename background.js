@@ -3,6 +3,8 @@
 // background.js — Freepaper 扩展后台 Service Worker
 'use strict';
 
+importScripts('pdf-inspector.js');
+
 // =========================================================================
 // 全站通用人工接管：统一状态源 + 可恢复浮窗
 // 适用于明确识别出的验证码、登录、机构认证、访问拒绝和手动 PDF 操作。
@@ -21,7 +23,7 @@ const SD_OVERLAY_STATUSES = new Set([
 const GUIDED_PUBLISHER_PROVIDERS = new Set(['sciencedirect', 'wiley', 'ieee', 'cnki']);
 const ONBOARDING_PAGE = 'onboarding.html';
 const EXAMPLE_CSV_PATH = 'examples/freepaper-example.csv';
-const EXAMPLE_CSV_TEXT = '\uFEFFdoi,url,title\r\n10.48550/arXiv.2010.08895,https://arxiv.org/pdf/2010.08895,Fourier Neural Operator for Parametric Partial Differential Equations\r\n,https://ieeexplore.ieee.org/document/9282004,Physics-Informed Neural Networks for Power Systems\r\n10.1002/inf2.12028,https://onlinelibrary.wiley.com/doi/full/10.1002/inf2.12028,Machine learning in materials science\r\n';
+const EXAMPLE_CSV_TEXT = '\uFEFFdoi,url,title,content_mode\r\n10.48550/arXiv.2010.08895,https://arxiv.org/pdf/2010.08895,Fourier Neural Operator for Parametric Partial Differential Equations,main\r\n,https://ieeexplore.ieee.org/document/9282004,Physics-Informed Neural Networks for Power Systems,\r\n10.1002/inf2.12028,https://onlinelibrary.wiley.com/doi/full/10.1002/inf2.12028,Machine learning in materials science,both\r\n';
 const SD_MANUAL_STATUSES = new Set([
   'WAITING_CHALLENGE_1',
   'WAITING_CHALLENGE_2',
@@ -62,10 +64,176 @@ async function getFreepaperSettings() {
     assistedPublisherMode: false,
     autoOpenClearPdfAction: true,
     preserveInputOrder: true,
+    fallbackUrlTemplates: [],
     ...(data.freepaper_settings || {}),
   };
 }
 
+function normalizeFallbackTemplates(values) {
+  const templates = [];
+  for (const value of (Array.isArray(values) ? values : [])) {
+    const template = String(value || '').trim();
+    if (!template || templates.includes(template) || !/\{DOI\}/i.test(template)) continue;
+    try {
+      const parsed = new URL(template.replace(/\{DOI\}/gi, '10.1000%2Ftest'));
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) continue;
+    } catch (_) {
+      continue;
+    }
+    templates.push(template);
+    if (templates.length >= 20) break;
+  }
+  return templates;
+}
+
+function buildFallbackUrl(template, doi) {
+  const normalizedDoi = normalizeBatchDoi(doi);
+  if (!normalizedDoi) return '';
+  try {
+    const url = new URL(String(template || '').replace(/\{DOI\}/gi, encodeURIComponent(normalizedDoi)));
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+async function getFallbackState(task) {
+  if (!task || task.status !== 'ACCESS_DENIED') return { available: false, remaining: 0 };
+  const settings = await getFreepaperSettings();
+  const templates = normalizeFallbackTemplates(settings.fallbackUrlTemplates);
+  const index = Math.max(0, Number(task.fallbackIndex || 0));
+  const remaining = Math.max(0, templates.length - index);
+  return {
+    available: Boolean(normalizeBatchDoi(task.doi) && remaining > 0),
+    remaining,
+  };
+}
+
+async function openNextFallback() {
+  const task = await getSdTask();
+  if (!task || task.status !== 'ACCESS_DENIED') return { ok: false, reason: 'no_access_denied_task' };
+  const settings = await getFreepaperSettings();
+  const templates = normalizeFallbackTemplates(settings.fallbackUrlTemplates);
+  const index = Math.max(0, Number(task.fallbackIndex || 0));
+  const url = buildFallbackUrl(templates[index] || '', task.doi || '');
+  if (!url) return { ok: false, reason: 'no_fallback_remaining' };
+
+  task.fallbackIndex = index + 1;
+  task.fallbackOpenedUrls = [...(task.fallbackOpenedUrls || []), url].slice(-20);
+  await saveSdTask(task);
+  // 回退站点不属于出版商任务状态机：只打开用户明确配置的地址，不读取表单、
+  // 不自动提交、不接管登录，也不把新标签页纳入 PDF 自动下载流程。
+  const tab = await chrome.tabs.create({ url, active: true });
+  return { ok: Number.isInteger(tab?.id), url, tabId: tab?.id ?? null, remaining: templates.length - index - 1 };
+}
+
+
+function taskContentPhase(task) {
+  return task?.contentPhase === 'si' || normalizeContentMode(task?.contentMode) === 'si' ? 'si' : 'main';
+}
+
+function taskPdfFilename(task) {
+  const base = sanitizeFilename(task?.title || task?.doi || 'paper');
+  return taskContentPhase(task) === 'si' ? `SI/${base}_SI.pdf` : `${base}.pdf`;
+}
+
+function combineDownloadResults(downloads) {
+  const valid = (downloads || []).filter((item) => item && item.filename);
+  return {
+    filename: valid.map((item) => item.filename).filter((item, index, all) => all.indexOf(item) === index).join(' | '),
+    fileSize: valid.reduce((sum, item) => sum + (Number(item.fileSize) || 0), 0),
+  };
+}
+
+function candidateDetailsForPhase(pageData, phase) {
+  const details = Array.isArray(pageData?.candidateDetails) ? pageData.candidateDetails : [];
+  const byUrl = new Map(details.map((item) => [item.url, item]));
+  const urls = Array.isArray(pageData?.candidates) ? pageData.candidates : [];
+  return urls.map((url) => {
+    const item = byUrl.get(url) || { url, text: '', source: '' };
+    return {
+      ...item,
+      url,
+      kind: FreepaperPdfInspector.candidateKind(url, item.text, item.source),
+    };
+  }).filter((item) => item.kind === phase);
+}
+
+async function failSdTask(task, message, diagnosticCode = '') {
+  if (!task) return;
+  task.status = 'FAILED';
+  task.stage = 'FAILED';
+  task.lastError = message;
+  task.diagnosticCode = diagnosticCode;
+  task.completedAt = Date.now();
+  task.downloadFinishedAt = Date.now();
+  delete task.downloadStartedAt;
+  delete task.contextDownloadPending;
+  await saveSdTask(task);
+  await chrome.action.setBadgeText({ text: '' });
+}
+
+async function completeSdDownload(task, download) {
+  const current = await getSdTask() || task;
+  if (!current || SD_TERMINAL_STATUSES.has(current.status)) return { done: true };
+  const phase = taskContentPhase(current);
+  const completionKey = `${phase}|${download.filename || ''}|${download.fileSize || 0}`;
+  // 同一个下载完成事件可能被 onChanged 与轮询各触发一次；重复事件不能再
+  // 推进“正文 → SI”阶段，否则会把正文文件名记成 SI。
+  if (current.lastCompletedDownloadKey === completionKey) return { done: false, duplicate: true };
+  current.lastCompletedDownloadKey = completionKey;
+  const completed = [...(current.completedDownloads || []).filter((item) => item?.phase !== phase), {
+    phase,
+    filename: download.filename || '',
+    fileSize: download.fileSize || 0,
+    sourceUrl: download.sourceUrl || '',
+  }].filter((item) => item.filename);
+  current.completedDownloads = completed;
+
+  if (normalizeContentMode(current.contentMode) === 'both' && phase === 'main' &&
+      !completed.some((item) => item.phase === 'si')) {
+    current.contentPhase = 'si';
+    current.status = 'ARTICLE_READY';
+    current.stage = 'ARTICLE';
+    current.guidanceType = 'auto_pdf';
+    current.lastError = '正文已保存，正在查找并下载 Supporting Information。';
+    current.mainDownload = completed[completed.length - 1];
+    delete current.lastAutoPdfAttemptKey;
+    delete current.lastArticleDocumentKey;
+    delete current.lastPdfDocumentKey;
+    delete current.lastAutoOpenTarget;
+    delete current.observedManualDownloadId;
+    delete current.observedManualDownloadStartedAt;
+    delete current.contextDownloadPending;
+    delete current.contextDownloadCandidate;
+    delete current.contextDownloadStartedAt;
+    delete current.downloadStartedAt;
+    delete current.downloadFinishedAt;
+    current.pdfActionRound = 0;
+    current.downloadAttemptId = `publisher_si_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await saveSdTask(current);
+    const articleTabId = current.articleTabId || current.activeTabId;
+    if (Number.isInteger(articleTabId)) await autoOpenPdf(current, articleTabId);
+    return { done: false, advancedToSi: true };
+  }
+
+  const combined = combineDownloadResults(completed);
+  current.status = 'DONE';
+  current.stage = 'DONE';
+  current.challengePhase = 0;
+  current.filename = combined.filename || download.filename;
+  current.fileSize = combined.fileSize || download.fileSize || 0;
+  current.completedAt = Date.now();
+  current.downloadFinishedAt = Date.now();
+  delete current.downloadStartedAt;
+  delete current.extensionDownloadId;
+  delete current.contextDownloadPending;
+  delete current.contextDownloadCandidate;
+  delete current.contextDownloadStartedAt;
+  await saveSdTask(current);
+  await chrome.action.setBadgeText({ text: '' });
+  return { done: true };
+}
 
 function normalizeDownloadFolder(value) {
   const raw = String(value || 'freepaper').trim().replace(/\\/g, '/');
@@ -85,7 +253,9 @@ function sanitizePdfFilename(value) {
 }
 
 function buildDownloadRelativePath(folder, filename) {
-  return `${normalizeDownloadFolder(folder)}/${sanitizePdfFilename(filename)}`;
+  const normalized = String(filename || 'paper.pdf').replace(/\\/g, '/');
+  const siPrefix = normalized.startsWith('SI/') ? 'SI/' : '';
+  return `${normalizeDownloadFolder(folder)}/${siPrefix}${sanitizePdfFilename(normalized)}`;
 }
 
 function withDownloadMetadataLock(operation) {
@@ -331,6 +501,8 @@ function sdOverlayPayload(task) {
     verificationRound,
     pdfActionRound: Number(task.pdfActionRound || 0),
     guidanceType,
+    contentMode: normalizeContentMode(task.contentMode),
+    contentPhase: taskContentPhase(task),
     doi: task.doi || '',
     message: task.lastError || sdStatusMessage(task),
     hint: guidanceType === 'verification'
@@ -401,6 +573,7 @@ function isTaskTab(task, tabId) {
 async function getOverlayStateForTab(tabId) {
   const task = await getSdTask();
   const payload = sdOverlayPayload(task);
+  if (payload) Object.assign(payload, await getFallbackState(task));
   return {
     show: Boolean(payload && isTaskTab(task, tabId)),
     payload,
@@ -1445,7 +1618,7 @@ async function autoOpenPdf(task, articleTabId) {
   try {
     [result] = await chrome.scripting.executeScript({
       target: { tabId: articleTabId, frameIds: [0] },
-      func: (provider, preferredPdfUrl, citationPdfUrl) => {
+      func: (provider, preferredPdfUrl, citationPdfUrl, contentPhase) => {
         const resolve = (raw) => {
           try { return raw ? new URL(raw, location.href).href : ''; } catch (_) { return ''; }
         };
@@ -1468,6 +1641,9 @@ async function autoOpenPdf(task, articleTabId) {
             const host = url.hostname.toLowerCase();
             const path = url.pathname.toLowerCase();
             if (/purchase|subscribe|pricing|getaccess/i.test(`${path}${url.search}`)) return false;
+            // 补充材料入口常见于 downloadSupplement、suppl_file、/suppl/ 等路径，
+            // 不带 .pdf 后缀，但确实是页面公开提供的 SI 下载地址。
+            if (/downloadsupplement|suppl_file|\/suppl\/|suppinfo|supplementary|supporting-information/i.test(`${path}${url.search}`)) return true;
             if (provider === 'sciencedirect') {
               return ((host === 'pdf.sciencedirectassets.com' || host.endsWith('.pdf.sciencedirectassets.com')) &&
                   (path.endsWith('.pdf') || path.includes('/main.pdf') || /\/pdfft(?:$|[?#])/i.test(resolved))) ||
@@ -1480,29 +1656,51 @@ async function autoOpenPdf(task, articleTabId) {
           } catch (_) { return false; }
         };
 
-        const candidates = [];
-        const push = (value) => {
-          const resolved = resolve(value);
-          if (resolved && isConcretePdfRoute(resolved) && !candidates.includes(resolved)) candidates.push(resolved);
+        const kindOf = (url, text = '', source = '') => {
+          let decodedUrl = String(url || '');
+          try { decodedUrl = decodeURIComponent(decodedUrl); } catch (_) {}
+          const urlText = decodedUrl.toLowerCase();
+          const label = `${String(text || '')} ${String(source || '')}`.toLowerCase();
+          return /(?:supporting|supplementary)\s*(?:information|material)|\bsupplement(?:ary)?\b|\bsi\s*(?:pdf|download|file)\b/.test(label) ||
+            /\/(?:suppl?|supplement|supplementary|supinfo|supporting|suppdata)(?:[._\/-]|$)|(?:[._\/-])si(?:[._\/-])|(?:[\/_-])mmc\d*\.pdf(?:$|[?#])|moesm\d*|_esm\.pdf(?:$|[?#])/i.test(urlText) ? 'si' : 'main';
         };
-        push(preferredPdfUrl);
-        push(citationPdfUrl);
-        push(document.querySelector('meta[name="citation_pdf_url"]')?.content || '');
-        document.querySelectorAll('a[href],link[href]').forEach((el) => push(el.getAttribute('href') || ''));
-        if (candidates[0]) return { ok: true, target: candidates[0], method: 'navigate' };
+        const candidates = [];
+        const push = (value, text = '', source = '') => {
+          const resolved = resolve(value);
+          if (!resolved || !isConcretePdfRoute(resolved) || candidates.some((item) => item.url === resolved)) return;
+          candidates.push({ url: resolved, text, source, kind: kindOf(resolved, text, source) });
+        };
+        push(preferredPdfUrl, '', 'preferred');
+        push(citationPdfUrl, '', 'citation_pdf_url');
+        push(document.querySelector('meta[name="citation_pdf_url"]')?.content || '', '', 'citation_pdf_url');
+        document.querySelectorAll('a[href],link[href]').forEach((el) => {
+          const context = String(el.closest('li,tr,section,aside,div')?.innerText || '').slice(0, 500);
+          const text = String(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || context || '');
+          push(el.getAttribute('href') || '', text, el.tagName);
+        });
+        const matching = candidates.filter((item) => item.kind === contentPhase);
+        if (matching[0]) return { ok: true, target: matching[0].url, method: 'navigate', kind: contentPhase };
+        if (candidates.length && contentPhase === 'main') return { ok: false, reason: 'ONLY_SI_CANDIDATES' };
 
         const actionPattern = /^(?:view|open|download)?\s*(?:full\s*text\s*)?(?:pdf)(?:\s*(?:download|全文|下载))?$|^(?:pdf下载|下载pdf|查看pdf|全文下载|下载全文)$/i;
-        const negativePattern = /purchase|subscribe|pricing|citation|bibtex|ris|supplement|supporting|image|figure|icon|logo/i;
+        const siActionPattern = /supporting|supplementary|supplement|附件|补充材料/i;
+        const negativePattern = contentPhase === 'si'
+          ? /purchase|subscribe|pricing|citation|bibtex|ris|image|figure|icon|logo/i
+          : /purchase|subscribe|pricing|citation|bibtex|ris|supplement|supporting|image|figure|icon|logo/i;
         const actions = [];
         document.querySelectorAll('a,button,[role="button"],[data-url],[data-href]').forEach((el, order) => {
           if (!visible(el) || el.closest('#freepaper-overlay-host')) return;
-          const text = String(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+          const context = String(el.closest('li,tr,section,aside,div')?.innerText || '').slice(0, 500);
+          const text = String(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || context || '').replace(/\s+/g, ' ').trim();
           const rawHref = el.getAttribute('href') || el.getAttribute('data-url') || el.getAttribute('data-href') || '';
           const href = resolve(rawHref);
           const haystack = `${text} ${href}`;
-          if (!actionPattern.test(text) && !/(?:view|download|open)[\s_-]*pdf|pdf[\s_-]*download|pdf下载|下载pdf|全文下载/i.test(haystack)) return;
+          const isSiAction = kindOf(href, text, context) === 'si' && siActionPattern.test(haystack);
+          if (contentPhase === 'si' && !isSiAction) return;
+          if (contentPhase === 'main' && kindOf(href, text, context) === 'si') return;
+          if (contentPhase === 'main' && !actionPattern.test(text) && !/(?:view|download|open)[\s_-]*pdf|pdf[\s_-]*download|pdf下载|下载pdf|全文下载/i.test(haystack)) return;
           if (negativePattern.test(haystack) || /purchase|subscribe|pricing|getaccess/i.test(href)) return;
-          let score = actionPattern.test(text) ? 100 : 50;
+          let score = contentPhase === 'si' ? (siActionPattern.test(text) ? 120 : 70) : (actionPattern.test(text) ? 100 : 50);
           if (isConcretePdfRoute(href)) score += 80;
           if (el.tagName === 'A' && href) score += 15;
           if (/primary|pdf/i.test(String(el.className || ''))) score += 8;
@@ -1519,7 +1717,7 @@ async function autoOpenPdf(task, articleTabId) {
         chosen.el.click();
         return { ok: true, method: 'click', autoClicked: true, fingerprint, text: chosen.text, href: chosen.href };
       },
-      args: [task.provider || 'generic', task.preferredPdfUrl || '', task.citationPdf || ''],
+      args: [task.provider || 'generic', task.preferredPdfUrl || '', task.citationPdf || '', taskContentPhase(task)],
     });
   } catch (error) {
     result = { result: { ok: false, reason: error.message } };
@@ -1528,6 +1726,10 @@ async function autoOpenPdf(task, articleTabId) {
   const outcome = result?.result || {};
   task = await getSdTask() || task;
   if (!task || SD_TERMINAL_STATUSES.has(task.status)) return;
+  if (outcome.reason === 'ONLY_SI_CANDIDATES') {
+    await failSdTask(task, '页面只检测到 Supporting Information，未将其当作正文保存。请选择“正文+SI”或手动提供正文入口。', 'ONLY_SI_CANDIDATES');
+    return;
+  }
 
   if (outcome.ok && outcome.target) {
     const target = canonicalizePublisherPdfUrl(
@@ -1546,6 +1748,11 @@ async function autoOpenPdf(task, articleTabId) {
     // 也就不会先产生 stamp.htm/init.htm。
     const contextDownload = await tryStartPageContextPdfDownload(task, articleTabId, target);
     if (contextDownload?.ok) return;
+    if (contextDownload?.reason === 'UNEXPECTED_SI') {
+      task = await getSdTask() || task;
+      await failSdTask(task, 'PDF 首页被识别为 Supporting Information，已停止将其保存为正文。', 'UNEXPECTED_SI');
+      return;
+    }
 
     task = await getSdTask() || task;
     if (!task || SD_TERMINAL_STATUSES.has(task.status)) return;
@@ -1600,11 +1807,14 @@ async function autoOpenPdf(task, articleTabId) {
   task.guidanceType = 'click_pdf';
   task.lastError = outcome.reason === 'already_auto_clicked'
     ? '当前页面的 PDF 入口已经自动尝试过一次。为避免重复刷新，请手动点击，或等待页面稳定后重新检测。'
-    : '未在详情页找到足够明确的 PDF 地址或按钮。请手动点击 View PDF / Download PDF；下载开始后 Freepaper 会自动识别。';
+    : taskContentPhase(task) === 'si'
+      ? '正文已保存，但未自动找到明确的 Supporting Information PDF。请手动点击该附件入口，或跳过当前论文。'
+      : '未在详情页找到足够明确的 PDF 地址或按钮。请手动点击 View PDF / Download PDF；下载开始后 Freepaper 会自动识别。';
   await saveSdTask(task);
 }
 
-async function verifyRemotePdfHeader(url) {
+async function verifyRemotePdfHeader(url, contentPhase = '') {
+  const MAX_BYTES = 262144;
   try {
     const response = await fetch(url, {
       method: 'GET',
@@ -1613,7 +1823,7 @@ async function verifyRemotePdfHeader(url) {
       cache: 'no-store',
       headers: {
         Accept: 'application/pdf,*/*;q=0.8',
-        Range: 'bytes=0-4095',
+        Range: `bytes=0-${MAX_BYTES - 1}`,
       },
     });
     if (!response.ok && response.status !== 206) {
@@ -1621,12 +1831,13 @@ async function verifyRemotePdfHeader(url) {
       if (response.status === 429) return { ok: false, reason: 'ROBOT_CHALLENGE', httpStatus: response.status };
       return { ok: false, reason: `HTTP_${response.status}`, httpStatus: response.status };
     }
+    // 只读取有限前缀：正文 PDF 可能很大，不能为了一次页首文字检查就整份下载。
     let bytes;
     if (response.body?.getReader) {
       const reader = response.body.getReader();
       const chunks = [];
       let total = 0;
-      while (total < 4096) {
+      while (total < MAX_BYTES) {
         const { value, done } = await reader.read();
         if (done) break;
         if (value?.length) {
@@ -1635,20 +1846,28 @@ async function verifyRemotePdfHeader(url) {
         }
       }
       try { await reader.cancel(); } catch (_) {}
-      bytes = new Uint8Array(total);
+      bytes = new Uint8Array(Math.min(total, MAX_BYTES));
       let offset = 0;
       for (const chunk of chunks) {
-        const part = chunk.slice(0, Math.min(chunk.length, total - offset));
+        const part = chunk.slice(0, Math.min(chunk.length, bytes.length - offset));
         bytes.set(part, offset);
         offset += part.length;
-        if (offset >= total) break;
+        if (offset >= bytes.length) break;
       }
     } else {
-      bytes = new Uint8Array(await response.arrayBuffer());
+      bytes = new Uint8Array((await response.arrayBuffer()).slice(0, MAX_BYTES));
     }
     const isPdf = bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 &&
       bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2D;
-    if (isPdf) return { ok: true, finalUrl: response.url };
+    if (isPdf) {
+      if (contentPhase) {
+        const inspection = await FreepaperPdfInspector.inspectPdfBlob(new Blob([bytes], { type: 'application/pdf' }));
+        if (FreepaperPdfInspector.rejectsContentMode(inspection.kindHint, contentPhase)) {
+          return { ok: false, reason: 'UNEXPECTED_SI', kindHint: inspection.kindHint, finalUrl: response.url };
+        }
+      }
+      return { ok: true, finalUrl: response.url, kindHint: 'main-or-unknown' };
+    }
 
     const preview = new TextDecoder().decode(bytes.slice(0, 4096)).toLowerCase();
     if (preview.includes('captcha') || preview.includes('verify you are human') ||
@@ -1725,10 +1944,15 @@ async function tryStartPageContextPdfDownload(task, articleTabId, candidateUrl) 
 
   let outcome;
   try {
+    await chrome.scripting.executeScript({
+      target: { tabId: articleTabId, frameIds: [0] },
+      world: 'MAIN',
+      files: ['pdf-inspector.js'],
+    });
     const [result] = await chrome.scripting.executeScript({
       target: { tabId: articleTabId, frameIds: [0] },
       world: 'MAIN',
-      func: async (url, filename) => {
+      func: async (url, filename, contentPhase) => {
         const classifyHtml = (text) => {
           const preview = String(text || '').toLowerCase();
           if (/captcha|verify you are human|security check|performing security verification|press and hold|安全验证|请输入验证码|访问过于频繁|操作过于频繁/.test(preview)) return 'ROBOT_CHALLENGE';
@@ -1761,6 +1985,10 @@ async function tryStartPageContextPdfDownload(task, articleTabId, candidateUrl) 
             }
             return { ok: false, reason: 'NOT_PDF', contentType };
           }
+          const inspection = await globalThis.FreepaperPdfInspector?.inspectPdfBlob(blob);
+          if (inspection && globalThis.FreepaperPdfInspector.rejectsContentMode(inspection.kindHint, contentPhase)) {
+            return { ok: false, reason: 'UNEXPECTED_SI', kindHint: inspection.kindHint };
+          }
 
           // 必须在创建 Blob URL 的同一网页上下文内触发下载。把 Blob URL
           // 传回扩展 Service Worker 再下载，可能因存储分区/来源不同而失效。
@@ -1785,7 +2013,7 @@ async function tryStartPageContextPdfDownload(task, articleTabId, candidateUrl) 
           return { ok: false, reason: 'PAGE_CONTEXT_FETCH_FAILED', error: error.message };
         }
       },
-      args: [normalizedUrl, `${sanitizeFilename(task.title || task.doi || 'paper')}.pdf`],
+      args: [normalizedUrl, taskPdfFilename(task), taskContentPhase(task)],
     });
     outcome = result?.result || { ok: false, reason: 'NO_CONTEXT_RESULT' };
   } catch (error) {
@@ -1819,13 +2047,14 @@ async function downloadPdfThroughDownloadsApi(task, pdfUrl, options = {}) {
   if (isContextBoundPublisherPdfUrl(pdfUrl, task?.provider || '')) {
     return { ok: false, reason: 'CONTEXT_BOUND_PDF_URL' };
   }
-  const verified = await verifyRemotePdfHeader(pdfUrl);
+  const verified = await verifyRemotePdfHeader(pdfUrl, taskContentPhase(task));
   if (verified.ok) {
-    return downloadVerifiedResource({
+    const saved = await downloadVerifiedResource({
       url: verified.finalUrl || pdfUrl,
       folder: task.folder || 'freepaper',
-      filename: `${sanitizeFilename(task.title || task.doi || 'paper')}.pdf`,
+      filename: taskPdfFilename(task),
     });
+    return saved.ok ? { ...saved, sourceUrl: verified.finalUrl || pdfUrl } : saved;
   }
 
   // 浏览器内置 PDF 查看器已经成功呈现页面时，页面脚本和 Service Worker 的 fetch
@@ -1847,10 +2076,11 @@ async function downloadPdfThroughDownloadsApi(task, pdfUrl, options = {}) {
     const direct = await downloadVerifiedResource({
       url: pdfUrl,
       folder: task.folder || 'freepaper',
-      filename: `${sanitizeFilename(task.title || task.doi || 'paper')}.pdf`,
+      filename: taskPdfFilename(task),
     });
     if (direct.ok) return {
       ...direct,
+      sourceUrl: pdfUrl,
       trustedAssetFallback: true,
       confirmedViewerFallback: canUseConfirmedViewerFallback,
     };
@@ -1904,10 +2134,15 @@ async function autoVerifyAndDownload(task, pdfTabId, attemptId = '') {
   // PDF 查看器已经打开时，优先回到仍保留的论文详情页上下文，使用当前会话
   // 获取 PDF 字节并在该页面内触发 Blob 下载。它复用真实 Cookie、Referrer 和
   // 机构认证状态，不会再下载 stamp.htm/init.htm。
+  let unexpectedSi = false;
   if (Number.isInteger(task.articleTabId) && task.articleTabId !== pdfTabId) {
     for (const candidate of candidates) {
       const contextResult = await tryStartPageContextPdfDownload(task, task.articleTabId, candidate);
       if (contextResult?.ok) return;
+      if (contextResult?.reason === 'UNEXPECTED_SI') {
+        unexpectedSi = true;
+        break;
+      }
     }
   }
 
@@ -1918,6 +2153,7 @@ async function autoVerifyAndDownload(task, pdfTabId, attemptId = '') {
     isSafeStandalonePdfUrl(value, task.provider || '')
   ))];
   for (const candidate of safeCandidates) {
+    if (unexpectedSi) break;
     download = await downloadPdfThroughDownloadsApi(task, candidate, { confirmedViewer: true });
     if (download?.ok) break;
   }
@@ -1927,19 +2163,13 @@ async function autoVerifyAndDownload(task, pdfTabId, attemptId = '') {
   if (attemptId && currentTask.downloadAttemptId !== attemptId) return;
   task = currentTask;
 
+  if (unexpectedSi || download?.reason === 'UNEXPECTED_SI') {
+    await failSdTask(task, 'PDF 首页被识别为 Supporting Information，已停止将其保存为正文。', 'UNEXPECTED_SI');
+    return;
+  }
+
   if (download?.ok) {
-    task.status = 'DONE';
-    task.stage = 'DONE';
-    task.challengePhase = 0;
-    task.filename = download.filename;
-    task.fileSize = download.fileSize;
-    task.completedAt = Date.now();
-    task.downloadFinishedAt = Date.now();
-    delete task.downloadStartedAt;
-    delete task.extensionDownloadId;
-    delete task.contextDownloadPending;
-    await saveSdTask(task);
-    await chrome.action.setBadgeText({ text: '' });
+    await completeSdDownload(task, download);
     return;
   }
 
@@ -1975,6 +2205,9 @@ async function startSdTask(paper, folder, batchJobId = null, batchIndex = null, 
     url: paper.url || `https://doi.org/${paper.doi}`,
     provider: paper.provider || getPublisherProvider(paper.url || '') || 'generic',
     preferredPdfUrl: paper.preferredPdfUrl || '',
+    contentMode: normalizeContentMode(paper.contentMode),
+    contentPhase: paper.initialContentPhase === 'si' || normalizeContentMode(paper.contentMode) === 'si' ? 'si' : 'main',
+    completedDownloads: Array.isArray(paper.completedDownloads) ? paper.completedDownloads : [],
     status: 'OPENING',
     stage: 'ARTICLE',
     folder: folder || 'freepaper',
@@ -2208,7 +2441,7 @@ async function claimObservedManualDownload(item) {
   task.status = 'DOWNLOADING_PDF';
   task.lastError = '';
   await registerFreepaperDownload(item.id, {
-    relativePath: task.suggestedManualRelativePath || item.filename || `${sanitizeFilename(task.title || task.doi || 'paper')}.pdf`,
+    relativePath: task.suggestedManualRelativePath || item.filename || taskPdfFilename(task),
     sourceUrl: item.finalUrl || item.url || task.lastUrl || task.url || '',
     startedAt: Date.now(),
   });
@@ -2235,21 +2468,32 @@ async function completeObservedManualDownload(downloadId, suppliedItem = null) {
   }
   if (!item || item.state !== 'complete') return false;
 
-  task.status = 'DONE';
-  task.stage = 'DONE';
-  task.challengePhase = 0;
-  task.filename = item.filename || `${sanitizeFilename(task.title || task.doi || 'paper')}.pdf`;
-  task.fileSize = item.fileSize || 0;
-  task.completedAt = Date.now();
-  task.downloadFinishedAt = Date.now();
+  const mainDownload = (task.completedDownloads || []).find((entry) => entry.phase === 'main');
+  if (taskContentPhase(task) === 'si') {
+    const currentUrl = item.finalUrl || item.url || '';
+    const looksLikeMainPdf = FreepaperPdfInspector.candidateKind(currentUrl) === 'main' &&
+      /\/(?:pdf|pdfft|pdfdirect|stampPDF)|[?&](?:download|pdf)=/i.test(currentUrl) && !/^blob:/i.test(currentUrl);
+    const sameUrl = Boolean(mainDownload?.sourceUrl && currentUrl && mainDownload.sourceUrl === currentUrl);
+    const sameFile = Boolean(mainDownload?.filename && item.filename &&
+      mainDownload.filename.split('/').pop() === String(item.filename).split(/[\\/]/).pop() &&
+      Number(mainDownload.fileSize || 0) === Number(item.fileSize || 0));
+    if (sameUrl || sameFile || looksLikeMainPdf) {
+      await failSdTask(
+        task,
+        `${mainDownload ? '正文 PDF 已经保存；' : ''}这次下载被识别为正文而不是 Supporting Information，未保存为 _SI 文件。请在该论文页面选择 SI/补充材料入口，或跳过当前论文。`,
+        'SI_PHASE_MAIN_DUPLICATE',
+      );
+      return false;
+    }
+  }
+
   task.manualDownloadObserved = true;
-  delete task.downloadStartedAt;
-  delete task.contextDownloadPending;
-  delete task.contextDownloadCandidate;
-  delete task.contextDownloadStartedAt;
-  await saveSdTask(task);
   await finalizeRegisteredFreepaperDownload(downloadId, item);
-  await chrome.action.setBadgeText({ text: '' });
+  await completeSdDownload(task, {
+    filename: item.filename || taskPdfFilename(task),
+    fileSize: item.fileSize || 0,
+    sourceUrl: item.finalUrl || item.url || '',
+  });
   return true;
 }
 
@@ -2290,7 +2534,7 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
 
     const relativePath = buildDownloadRelativePath(
       task.folder || 'freepaper',
-      `${sanitizeFilename(task.title || task.doi || 'paper')}.pdf`,
+      taskPdfFilename(task),
     );
     task.suggestedManualDownloadId = item.id;
     task.suggestedManualRelativePath = relativePath;
@@ -2885,6 +3129,13 @@ function isDirectNonSciencePdfUrl(value) {
   }
 }
 
+function normalizeContentMode(value) {
+  const mode = String(value || '').trim().toLowerCase();
+  if (['si', 'supp', 'suppl', 'supplement', 'supplementary', 'supporting'].includes(mode)) return 'si';
+  if (['both', 'all', 'main+si', 'si+main'].includes(mode)) return 'both';
+  return 'main';
+}
+
 async function startBatchJob(papers, folder, options = {}) {
   const existing = await loadBatchState();
   if (existing?.running) {
@@ -2900,8 +3151,10 @@ async function startBatchJob(papers, folder, options = {}) {
     schemaVersion: 6,
     jobId,
     queuePolicy: 'input_order',
+    defaultContentMode: normalizeContentMode(options.defaultContentMode),
     papers: papers.map((paper, index) => ({
       ...paper,
+      contentMode: normalizeContentMode(paper.contentMode || options.defaultContentMode),
       id: `${jobId}_${index}`,
       status: 'pending',
       filename: '',
@@ -2965,6 +3218,7 @@ async function retryFailedBatchJob(folderOverride = '') {
     retryOfJobId: previous.jobId || null,
     retrySourceTotal: previous.total || previous.papers?.length || 0,
     retryOnly: true,
+    defaultContentMode: previous.defaultContentMode || 'main',
   });
 }
 
@@ -3023,7 +3277,14 @@ async function waitForSdResult(jobId, batchIndex) {
       } else if (task.status === 'STOPPED') {
         result = { status: 'failed', error: task.reason || sdStatusMessage(task) };
       } else {
-        result = { status: 'failed', error: task.lastError || sdStatusMessage(task) };
+        const saved = combineDownloadResults(task.completedDownloads);
+        result = {
+          status: 'failed',
+          error: task.lastError || sdStatusMessage(task),
+          filename: task.filename || saved.filename || '',
+          fileSize: task.fileSize || saved.fileSize || 0,
+          title: task.title || '',
+        };
       }
       // 批量队列已经拿到结果后清理本篇 SD 状态，避免任务监控窗在后续论文
       // 已经运行/完成时仍显示上一篇“第二级验证”或“已停止”的陈旧信息。
@@ -3035,12 +3296,17 @@ async function waitForSdResult(jobId, batchIndex) {
   return { status: 'stopped' };
 }
 
-async function verifyPdfCandidateInTab(tabId, candidateUrl) {
+async function verifyPdfCandidateInTab(tabId, candidateUrl, contentPhase = 'main') {
   try {
+    await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [0] },
+      world: 'MAIN',
+      files: ['pdf-inspector.js'],
+    });
     const results = await chrome.scripting.executeScript({
       target: { tabId, frameIds: [0] },
       world: 'MAIN',
-      func: async (url) => {
+      func: async (url, contentPhase) => {
         try {
           const response = await fetch(url, {
             method: 'GET',
@@ -3079,6 +3345,10 @@ async function verifyPdfCandidateInTab(tabId, candidateUrl) {
           const isPdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 &&
             bytes[3] === 0x46 && bytes[4] === 0x2D;
           if (!isPdf) return { ok: false, reason: 'NOT_PDF' };
+          const inspection = await globalThis.FreepaperPdfInspector?.inspectPdfBlob(blob);
+          if (inspection && globalThis.FreepaperPdfInspector.rejectsContentMode(inspection.kindHint, contentPhase)) {
+            return { ok: false, reason: 'UNEXPECTED_SI', kindHint: inspection.kindHint };
+          }
           const blobUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
           setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
           return {
@@ -3092,7 +3362,7 @@ async function verifyPdfCandidateInTab(tabId, candidateUrl) {
           return { ok: false, reason: 'FETCH_FAILED', error: error.message };
         }
       },
-      args: [candidateUrl],
+      args: [candidateUrl, contentPhase],
     });
     return results?.[0]?.result || { ok: false, reason: 'NO_RESULT' };
   } catch (error) {
@@ -3100,14 +3370,14 @@ async function verifyPdfCandidateInTab(tabId, candidateUrl) {
   }
 }
 
-async function downloadPagePdf(tabId, candidateUrl, folder, filename) {
+async function downloadPagePdf(tabId, candidateUrl, folder, filename, contentPhase = 'main') {
   if (!Number.isInteger(tabId) || !candidateUrl) {
     return { ok: false, reason: 'invalid_download_request' };
   }
 
   // 首选在论文页面上下文中携带登录状态验证；若页面 fetch 受 CORS、内置查看器
   // 或运行环境影响，再由 Service Worker 对同一真实 PDF 地址做文件头验证。
-  const verified = await verifyPdfCandidateInTab(tabId, candidateUrl);
+  const verified = await verifyPdfCandidateInTab(tabId, candidateUrl, contentPhase);
   if (verified.ok) {
     return downloadVerifiedResource({
       url: verified.finalUrl || verified.pdfUrl || candidateUrl,
@@ -3117,7 +3387,7 @@ async function downloadPagePdf(tabId, candidateUrl, folder, filename) {
     });
   }
 
-  const workerVerified = await verifyRemotePdfHeader(candidateUrl);
+  const workerVerified = await verifyRemotePdfHeader(candidateUrl, contentPhase);
   if (!workerVerified.ok) {
     return {
       ...verified,
@@ -3189,6 +3459,10 @@ async function waitForTabReadyForBatch(tabId, jobId, timeoutMs = 15000) {
 async function processBatchPaper(state, paper, index) {
   const jobId = state.jobId;
   const folder = state.folder || 'freepaper';
+  const contentMode = normalizeContentMode(paper.contentMode);
+  const requestedPhases = contentMode === 'both' ? ['main', 'si'] : [contentMode === 'si' ? 'si' : 'main'];
+  const remainingPhases = new Set(requestedPhases);
+  const completedDownloads = [];
   const candidates = [paper.url, ...(Array.isArray(paper.candidateUrls) ? paper.candidateUrls : [])]
     .map(normalizeBatchUrl)
     .filter((url, position, all) => url && all.indexOf(url) === position);
@@ -3201,23 +3475,37 @@ async function processBatchPaper(state, paper, index) {
     return waitForSdResult(jobId, index);
   }
 
-  // PDF 直链优先。文件名使用已有标题；没有标题时再退回 DOI。
-  for (const candidate of candidates) {
-    if (!isDirectNonSciencePdfUrl(candidate)) continue;
-    if (!(await isBatchJobRunning(jobId))) return { status: 'stopped' };
-    const direct = await downloadPdfThroughDownloadsApi({
-      doi: paper.doi || 'paper',
-      title: normalizeDetectedPaperTitle(paper.title),
-      folder,
-    }, candidate);
-    if (direct.ok) {
-      return {
-        status: 'done',
-        filename: direct.filename,
-        fileSize: direct.fileSize || 0,
+  const recordDownload = (saved, phase) => {
+    completedDownloads.push({ phase, filename: saved.filename || '', fileSize: saved.fileSize || 0 });
+    remainingPhases.delete(phase);
+  };
+  const resultWithDownloads = (status, extra = {}) => ({
+    status,
+    ...combineDownloadResults(completedDownloads),
+    ...extra,
+  });
+
+  // PDF 直链优先。按 URL/链接语义选择正文或 SI，首页文本检查会在保存前再次拦截 SI。
+  for (const phase of requestedPhases) {
+    for (const candidate of candidates) {
+      if (!remainingPhases.has(phase) || !isDirectNonSciencePdfUrl(candidate)) continue;
+      if (FreepaperPdfInspector.candidateKind(candidate) !== phase) continue;
+      if (!(await isBatchJobRunning(jobId))) return { status: 'stopped' };
+      const direct = await downloadPdfThroughDownloadsApi({
+        doi: paper.doi || 'paper',
         title: normalizeDetectedPaperTitle(paper.title),
-      };
+        folder,
+        contentMode,
+        contentPhase: phase,
+      }, candidate);
+      if (direct.ok) {
+        recordDownload(direct, phase);
+        break;
+      }
     }
+  }
+  if (remainingPhases.size === 0) {
+    return resultWithDownloads('done', { title: normalizeDetectedPaperTitle(paper.title) });
   }
 
   const nonDirectCandidate = candidates.find((candidate) => !isDirectNonSciencePdfUrl(candidate));
@@ -3229,26 +3517,23 @@ async function processBatchPaper(state, paper, index) {
     await saveBatchState(state);
     if (!(await waitForTabReadyForBatch(probeTab.id, jobId, 15000))) return { status: 'stopped' };
 
-    // DOI 是解析器，不是论文页面。Chrome/Edge 有时会短暂把 doi.org 标记为
-    // complete，然后才继续 30x/脚本跳转。旧逻辑会在这个瞬间扫描 doi.org，
-    // 把本应进入 CNKI 登录流程的论文直接记为 failed。
+    // DOI 是解析器，不是论文页面。等待离开解析器并稳定后再扫描。
     if (isDoiResolverUrl(inputUrl)) {
       const resolution = await waitForBatchDoiResolution(probeTab.id, jobId, 22000, paper.doi || normalizeBatchDoi(inputUrl));
       if (resolution.stopped) return { status: 'stopped' };
       if (!resolution.ok) {
-        return {
-          status: 'failed',
+        return resultWithDownloads('failed', {
           error: resolution.reason === 'DOI_RESOLUTION_TIMEOUT'
             ? `DOI 跳转未完成：仍停留在 ${resolution.url || 'doi.org'}。请检查网络或直接提供论文详情页 URL。`
             : `DOI 跳转失败：${resolution.reason || '未知错误'}`,
-        };
+        });
       }
     }
 
     const finalTab = await chrome.tabs.get(probeTab.id).catch(() => null);
     const finalUrl = finalTab?.url || inputUrl;
 
-    let pageData = { title: '', doi: '', candidates: [] };
+    let pageData = { title: '', doi: '', candidates: [], candidateDetails: [] };
     let scanError = null;
     try {
       const results = await chrome.scripting.executeScript({
@@ -3265,35 +3550,40 @@ async function processBatchPaper(state, paper, index) {
     const effectiveTitle = batchPaperFilenameBase(paper, detectedTitle);
     const pdfUrls = Array.isArray(pageData.candidates) ? pageData.candidates : [];
     const candidateFailures = [];
-    // executeScript 返回的 location.href 比刚读取的 tab.url 更接近页面真实最终地址。
-    // DOI 跳转较慢时尤其重要，否则知网页面可能被误当成 generic，从而直接结束任务。
     const resolvedPageUrl = normalizeBatchUrl(pageData.url) || finalUrl;
     const earlyProvider = getPublisherProvider(resolvedPageUrl) || getPublisherProvider(finalUrl) || 'generic';
     const guidedPublisherFlow = GUIDED_PUBLISHER_PROVIDERS.has(earlyProvider);
 
-    // 对需要验证/登录的主流数据库，不先后台重复请求 PDF 候选；直接交给
-    // 页面状态机自动打开一次明确入口，并在真实页面处理验证与最终下载。
-    for (const pdfUrl of (guidedPublisherFlow ? [] : pdfUrls)) {
-      if (!(await isBatchJobRunning(jobId))) return { status: 'stopped' };
-      const saved = await downloadPagePdf(
-        probeTab.id,
-        pdfUrl,
-        folder,
-        `${sanitizeFilename(effectiveTitle)}.pdf`,
-      );
-      if (saved.ok) {
-        return {
-          status: 'done',
-          filename: saved.filename,
-          fileSize: saved.fileSize || 0,
-          title: normalizeDetectedPaperTitle(paper.title) || detectedTitle,
-        };
+    // 主流交互数据库进入统一状态机；其他页面按每个请求阶段分别下载。
+    for (const phase of requestedPhases) {
+      if (!remainingPhases.has(phase) || guidedPublisherFlow) continue;
+      const phaseCandidates = candidateDetailsForPhase(pageData, phase);
+      for (const candidate of phaseCandidates) {
+        if (!(await isBatchJobRunning(jobId))) return { status: 'stopped' };
+        const saved = await downloadPagePdf(
+          probeTab.id,
+          candidate.url,
+          folder,
+          taskPdfFilename({ title: effectiveTitle, doi: paper.doi, contentMode, contentPhase: phase }),
+          phase,
+        );
+        if (saved.ok) {
+          recordDownload(saved, phase);
+          break;
+        }
+        candidateFailures.push({
+          url: candidate.url,
+          phase,
+          reason: saved.reason || '',
+          workerReason: saved.workerReason || '',
+          error: saved.error || saved.workerError || '',
+        });
       }
-      candidateFailures.push({
-        url: pdfUrl,
-        reason: saved.reason || '',
-        workerReason: saved.workerReason || '',
-        error: saved.error || saved.workerError || '',
+    }
+
+    if (remainingPhases.size === 0) {
+      return resultWithDownloads('done', {
+        title: normalizeDetectedPaperTitle(paper.title) || detectedTitle,
       });
     }
 
@@ -3319,30 +3609,40 @@ async function processBatchPaper(state, paper, index) {
     });
 
     if (shouldStartManualHandoff) {
+      const nextPhase = remainingPhases.values().next().value || 'main';
+      const preferredCandidates = candidateDetailsForPhase(pageData, nextPhase);
       paper.url = resolvedPageUrl || finalUrl || inputUrl;
       paper.provider = provider;
-      // 用户导入表格中的标题优先；验证页“请稍候…”或购买页标题不得覆盖真实论文标题。
       paper.title = normalizeDetectedPaperTitle(paper.title) || detectedTitle || '';
-      paper.preferredPdfUrl = pdfUrls.find((url) => isPublisherPdfEndpoint(url, provider)) || pdfUrls[0] || '';
+      paper.contentMode = contentMode;
+      paper.initialContentPhase = nextPhase;
+      paper.completedDownloads = [...completedDownloads];
+      paper.preferredPdfUrl = preferredCandidates.find((item) => isPublisherPdfEndpoint(item.url, provider))?.url ||
+        preferredCandidates[0]?.url || '';
       const started = await startSdTask(paper, folder, jobId, index, probeTab.id);
-      if (!started) return { status: 'failed', error: '另一个需要人工验证的任务仍在运行' };
-      // 当前标签页已交给全站通用验证状态机，finally 不再关闭；任务结束后统一关闭。
+      if (!started) return resultWithDownloads('failed', { error: '另一个需要人工验证的任务仍在运行' });
       probeTab = null;
       return waitForSdResult(jobId, index);
     }
 
-    if (scanError) return { status: 'failed', error: `页面扫描失败：${scanError.message}` };
-    return {
-      status: 'failed',
-      error: pdfUrls.length > 0
-        ? '已找到 PDF 候选，但返回内容不是有效 PDF，且页面未进入可恢复的登录/验证流程'
-        : '未找到可验证的 PDF，且页面未识别为可恢复的登录/验证流程',
+    if (scanError) return resultWithDownloads('failed', { error: `页面扫描失败：${scanError.message}` });
+    const onlySi = contentMode !== 'si' && pdfUrls.length > 0 &&
+      candidateDetailsForPhase(pageData, 'main').length === 0 &&
+      candidateDetailsForPhase(pageData, 'si').length > 0;
+    const savedNote = completedDownloads.length
+      ? `（已保存：${completedDownloads.map((item) => item.filename).join('；')}）`
+      : '';
+    return resultWithDownloads('failed', {
+      error: (onlySi
+        ? '只检测到 Supporting Information，未将其当作正文保存'
+        : pdfUrls.length > 0
+          ? '已找到 PDF 候选，但未完成所选正文/SI 下载，且页面未进入可恢复的登录/验证流程'
+          : '未找到可验证的 PDF，且页面未识别为可恢复的登录/验证流程') + savedNote,
       title: detectedTitle || normalizeDetectedPaperTitle(paper.title),
-    };
+    });
   } catch (error) {
-    return { status: 'failed', error: error.message, title: normalizeDetectedPaperTitle(paper.title) };
+    return resultWithDownloads('failed', { error: error.message, title: normalizeDetectedPaperTitle(paper.title) });
   } finally {
-    // 批量任务创建的探测标签页无论是否为最后一篇都应关闭。
     if (probeTab?.id) {
       try { await chrome.tabs.remove(probeTab.id); } catch (_) {}
     }
@@ -3552,6 +3852,7 @@ function detectPdfsInPage() {
 
     const lower = `${url} ${item.text} ${item.source}`.toLowerCase();
     let score = 0;
+    if (/downloadsupplement|suppl_file|\/suppl\/|suppinfo|supplementary|supporting-information/.test(lower)) score += 125;
     if (lower.includes('stamppdf/getpdf.jsp')) score += 130;
     if (lower.includes('pdf.sciencedirectassets.com')) score += 130;
     if (lower.includes('/pdfft')) score += 120;
@@ -3574,7 +3875,7 @@ function detectPdfsInPage() {
     const path = (() => { try { return new URL(url).pathname.toLowerCase(); } catch (_) { return ''; } })();
     if (/\.(?:html?|xhtml)$/i.test(path)) score -= 120;
     if (lower.includes('.ris') || lower.includes('.bib') || lower.includes('citation-export') || lower.includes('download-citation')) score -= 60;
-    if (score >= 30) candidates.push({ url, score });
+    if (score >= 30) candidates.push({ url, score, text: item.text || '', source: item.source || '' });
   }
   candidates.sort((a, b) => b.score - a.score);
 
@@ -3586,7 +3887,13 @@ function detectPdfsInPage() {
     url: location.href,
     title,
     doi: canonicalDoi,
-    candidates: candidates.slice(0, 10).map(item => item.url),
+    candidates: candidates.slice(0, 20).map(item => item.url),
+    candidateDetails: candidates.slice(0, 20).map(item => ({
+      url: item.url,
+      text: item.text || '',
+      source: item.source || '',
+      score: item.score || 0,
+    })),
   };
 }
 
@@ -3610,10 +3917,12 @@ function setupMessageRouter() {
 
         case 'GET_TASK_SNAPSHOT': {
           const monitorWindowId = await resolveSingleTaskMonitorWindow();
+          const task = await getSdTask();
           return {
             ok: true,
             batch: await loadBatchState(),
-            sd: await getSdTask(),
+            sd: task,
+            fallback: await getFallbackState(task),
             monitorOpen: Number.isInteger(monitorWindowId),
             monitorWindowId,
           };
@@ -3638,12 +3947,16 @@ function setupMessageRouter() {
         case 'FOCUS_TASK_TAB':
           return focusTaskTab();
 
+        case 'OPEN_FALLBACK':
+          return openNextFallback();
+
         case 'DOWNLOAD_PAGE_PDF':
           return downloadPagePdf(
             Number.isInteger(msg.tabId) ? msg.tabId : sender.tab?.id,
             msg.url || '',
             msg.folder || 'freepaper',
             msg.filename || 'paper.pdf',
+            msg.contentPhase === 'si' ? 'si' : 'main',
           );
 
         case 'PDF_ACTION_CLICKED':
@@ -3673,7 +3986,9 @@ function setupMessageRouter() {
           return { ok: true };
 
         case 'batch_start':
-          return startBatchJob(msg.papers || [], msg.folder || 'freepaper');
+          return startBatchJob(msg.papers || [], msg.folder || 'freepaper', {
+            defaultContentMode: msg.defaultContentMode || 'main',
+          });
 
         case 'BATCH_RETRY_FAILED':
           return retryFailedBatchJob(msg.folder || '');
