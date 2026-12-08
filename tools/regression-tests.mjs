@@ -268,3 +268,64 @@ assert.equal(context.detectSdPageState('cnki').type, 'ACCOUNT_AUTH_REQUIRED',
   'a visible CNKI login form must pause for login instead of ending the batch');
 
 console.log('Freepaper targeted regression tests passed.');
+
+
+// Issue #5: a well-formed PDF may not be the main article.
+// Representative URL/metadata fixtures corresponding to the issue's publisher patterns;
+// these are synthetic fixtures, not claims that the five live DOIs were retrieved.
+const examplesOfSi = [
+  'https://www.science.org/doi/suppl/10.1126/science.aar5169/suppl_file/science.aar5169_sm.pdf',
+  'https://www.rsc.org/suppdata/c9/sc/c9sc04944d/c9sc04944d1.pdf',
+  'https://www.rsc.org/suppdata/d2/dd/d2dd00015f/d2dd00015f1.pdf',
+  'https://www.rsc.org/suppdata/d3/sc/d3sc01604h/d3sc01604h1.pdf',
+  'https://acs.figshare.com/articles/journal_contribution/example/1/file/ci7b00622_si_001.pdf',
+];
+for (const url of examplesOfSi) {
+  assert.equal(context.classifyPdfDocumentHints({ url }), 'supplement', url);
+}
+assert.equal(context.classifyPdfDocumentHints({
+  url: 'https://publisher.example/file/opaque.pdf',
+  mainUrls: ['https://publisher.example/file/opaque.pdf'],
+  disposition: "attachment; filename*=UTF-8''ci7b00622_si_001.pdf",
+}), 'supplement', 'attachment SI evidence overrides a declared main URL');
+assert.equal(context.classifyPdfDocumentHints({
+  url: 'https://pubs.acs.org/doi/pdf/10.1021/acs.jcim.7b00622',
+  firstPageText: 'S Supporting Information\nArticle about chemistry\nAbstract',
+}), 'main', 'ACS main article mentioning Supporting Information is not SI');
+assert.equal(context.classifyPdfDocumentHints({ firstPageText: 'Supporting Information\nArticle Title' }), 'supplement');
+assert.equal(context.classifyPdfDocumentHints({ filename: 'Semiconductors in Si.pdf' }), 'uncertain');
+assert.equal(context.classifyPdfDocumentHints({ url: 'https://publisher.example/opaque.pdf' }), 'uncertain');
+assert.equal(context.classifyPdfDocumentHints({
+  url: 'https://publisher.example/opaque.pdf', mainUrls: ['https://publisher.example/opaque.pdf'],
+}), 'main');
+assert.equal(context.classifyPdfDocumentHints({
+  url: 'https://publisher.example/articlepdf/123', finalUrl: 'https://publisher.example/suppdata/a.pdf',
+}), 'supplement');
+const beforeSiDownloads = downloadCalls;
+for (const url of examplesOfSi) {
+  const result = await context.downloadPagePdf(1, url, 'freepaper', 'paper.pdf');
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'PDF_IS_SUPPLEMENT');
+}
+assert.equal(downloadCalls, beforeSiDownloads, 'known SI must never enter main download path');
+const originalPageVerify = context.verifyPdfCandidateInTab;
+context.verifyPdfCandidateInTab = async () => ({
+  ok: true, finalUrl: 'https://publisher.example/opaque.pdf', blobUrl: 'blob:https://publisher.example/test', fileSize: 1024
+});
+const unknownPdf = await context.downloadPagePdf(1, 'https://publisher.example/opaque.pdf', 'freepaper', 'paper.pdf');
+assert.equal(unknownPdf.reason, 'PDF_KIND_UNVERIFIED');
+assert.equal(downloadCalls, beforeSiDownloads, 'a valid PDF with no content-kind evidence is not success');
+context.verifyPdfCandidateInTab = async () => ({
+  ok: true, finalUrl: 'https://publisher.example/opaque.pdf', disposition: 'attachment; filename="supporting-information.pdf"'
+});
+const redirectedSi = await context.downloadPagePdf(1, 'https://publisher.example/articlepdf/123', 'freepaper', 'paper.pdf');
+assert.equal(redirectedSi.reason, 'PDF_IS_SUPPLEMENT');
+assert.equal(downloadCalls, beforeSiDownloads);
+context.verifyPdfCandidateInTab = originalPageVerify;
+const reviewCount = context.recalculateBatchCounts({ papers: [
+  { status: 'done' }, { status: 'needs_review' }, { status: 'failed' },
+] });
+assert.equal(reviewCount.done, 1);
+assert.equal(reviewCount.review, 1);
+assert.equal(reviewCount.failed, 1);
+console.log('Freepaper issue #5 document-kind regressions passed.');
