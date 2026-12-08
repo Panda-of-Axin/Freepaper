@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Freepaper | Library search</title>
+<style>
+body{font:15px system-ui,sans-serif;background:#f4f6fa;color:#1e293b;margin:0}
+main{max-width:720px;margin:30px auto;padding:20px}
+section{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px;margin:12px 0}
+h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 12px}
+label{display:block;margin-top:12px;font-weight:600}
+textarea,input{display:block;width:100%;box-sizing:border-box;border:1px solid #94a3b8;border-radius:6px;padding:10px;margin:8px 0;font:inherit}
+small,p{line-height:1.6;color:#475569}
+button{background:#2563eb;color:white;border:0;border-radius:7px;padding:10px 14px;cursor:pointer;font:inherit}
+button:disabled{opacity:.5;cursor:not-allowed}
+#notice{min-height:1em;overflow-wrap:anywhere}
+.portal{margin:12px 0;border-top:1px solid #e2e8f0;padding-top:12px;overflow-wrap:anywhere}
+.portal small{display:block;margin-bottom:7px}
+</style>
+</head>
+<body><main>
+<h1 data-i18n="libraryTitle">Library search</h1>
+<p data-i18n="libraryBoundary">Use only official library or interlibrary loan search sites you are authorized to use. Freepaper will not submit requests, sign in, download, or bypass access restrictions on those sites.</p>
+<section>
+<h2 data-i18n="libraryConfigure">Configure search links</h2>
+<label for="templates" data-i18n="libraryTemplates">Ordered HTTPS templates (one per line)</label>
+<p data-i18n="libraryTemplateHint">Use {DOI} once in a path or query value. Links are stored locally and tried manually in this order.</p>
+<textarea id="templates" rows="5" spellcheck="false" placeholder="https://library.example.edu/openurl?doi={DOI}"></textarea>
+<button id="save" data-i18n="saveSettings">Save settings</button>
+<p id="notice" role="status"></p>
+</section>
+<section>
+<h2 data-i18n="librarySearchPaper">Search for a paper</h2>
+<label for="doi">DOI</label><input id="doi" spellcheck="false" placeholder="10.1234/example">
+<p data-i18n="libraryClickNotice">Only clicking a search button sends this DOI to the displayed destination in a new browser tab. The user completes the library workflow manually. This does not update the download status.</p>
+<div id="portals"></div>
+</section>
+</main>
+<script src="i18n.js"></script><script src="library-links.js"></script><script src="library-search.js"></script>
+</body></html>

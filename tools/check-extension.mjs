@@ -14,6 +14,7 @@ function requireFile(relativePath) {
 for (const file of [
   'background.js', 'content.js', 'i18n.js', 'popup.html', 'popup.js',
   'task-monitor.html', 'task-monitor.js', 'onboarding.html', 'onboarding.js',
+  'library-links.js', 'library-search.html', 'library-search.js',
   'examples/freepaper-example.csv', 'docs/CODE_AUDIT.md', 'docs/VALIDATION.md',
   'docs/RELEASE_CHECKLIST.md', 'docs/RELEASE_PROCESS.md', 'CHANGELOG.md',
   'LICENSE', 'privacy-policy.md', 'README.md', 'README.zh-CN.md',

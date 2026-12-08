@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "check": "node tools/check-extension.mjs",
-    "test": "node tools/regression-tests.mjs",
+    "test": "node tools/regression-tests.mjs && node tools/library-search-tests.mjs",
     "verify": "npm run check && npm run test",
     "package:release": "node tools/package-extension.mjs",
     "release": "node tools/release.mjs"

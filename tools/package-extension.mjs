@@ -14,6 +14,7 @@ const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'freepaper-release-'));
 const runtimeFiles = [
   'manifest.json', 'background.js', 'content.js', 'i18n.js',
   'popup.html', 'popup.js', 'task-monitor.html', 'task-monitor.js',
+  'library-links.js', 'library-search.html', 'library-search.js',
   'onboarding.html', 'onboarding.js', 'examples/freepaper-example.csv',
   '_locales/en/messages.json', '_locales/zh_CN/messages.json',
   'icons/icon16.png', 'icons/icon32.png', 'icons/icon48.png', 'icons/icon128.png',

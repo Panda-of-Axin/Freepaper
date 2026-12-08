@@ -40,6 +40,12 @@ function render(snapshot, force = false) {
     ? (useDetailedMessage ? sd.lastError : FreepaperI18n.status(sd.status))
     : t('noManualPaper');
   $('sdDoi').textContent = sd?.doi || '';
+  const libraryButton = $('btnLibrarySearch');
+  const libraryDoi = FreepaperLibrary.normalizeDoi(sd?.doi);
+  const libraryAvailable = Boolean(libraryDoi && ['ACCESS_DENIED', 'FAILED'].includes(sd?.status));
+  libraryButton.style.display = libraryAvailable ? 'block' : 'none';
+  libraryButton.disabled = !libraryAvailable;
+  libraryButton.onclick = libraryAvailable ? () => void FreepaperLibrary.openPage(libraryDoi) : null;
   const instruction = taskInstruction(sd);
   $('stageInstruction').textContent = instruction;
   $('stageInstruction').style.display = instruction ? 'block' : 'none';
@@ -70,14 +76,14 @@ function render(snapshot, force = false) {
     const total = batch.total || batch.papers.length;
     const done = batch.done || 0;
     const failed = batch.failed || 0;
-    const processed = batch.papers.filter((paper) => ['done', 'failed', 'needs_login'].includes(paper.status)).length;
+    const processed = batch.papers.filter((paper) => ['done', 'failed', 'needs_login', 'needs_review'].includes(paper.status)).length;
     $('batchTitle').textContent = batch.running
       ? (batch.paused
         ? (Number.isInteger(batch.activeIndex) && batch.activeIndex >= 0 ? t('currentFinishesThenPause') : t('batchPaused'))
         : t('batchRunning'))
       : t('batchEnded');
     $('progressFill').style.width = total ? `${Math.round(processed / total * 100)}%` : '0%';
-    $('batchStats').textContent = t('stats', { processed, total, done, failed, waiting: batch.waiting || 0 });
+    $('batchStats').textContent = t('stats', { processed, total, done, failed, waiting: batch.waiting || 0, review: batch.review || 0 });
     const index = Number.isInteger(batch.activeIndex) && batch.activeIndex >= 0
       ? batch.activeIndex
       : Math.min(batch.nextIndex || 0, Math.max(total - 1, 0));
