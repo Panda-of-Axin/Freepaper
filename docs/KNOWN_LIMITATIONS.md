@@ -11,3 +11,17 @@
 - 出版商页面结构可能变化，需要后续适配。
 - 浏览器下载 API 只能保存到浏览器下载目录及其子目录。
 - 程序内语言设置控制 Freepaper 界面；浏览器扩展管理页的名称和简短说明仍跟随浏览器语言。
+
+
+## Main article versus supplementary PDF (issue #5)
+
+The current patch defaults the automatic route to a declared main article PDF.
+It checks explicit publisher metadata, bounded supplementary-material paths/link
+labels, redirects, and available Content-Disposition filenames. An opaque PDF
+without adequate main-article evidence is not a confirmed success: the batch
+reports Needs document review. Files already downloaded by the user are kept.
+It does not parse PDF pages yet; a supplement with completely misleading or
+missing metadata may still need manual inspection. This patch also does not
+implement the requested SI/Both batch and per-row selector or SI folder naming.
+The tests use local publisher-pattern fixtures for the five reported DOI cases,
+not live authenticated downloads. No authentication or access checking is changed.

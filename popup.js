@@ -78,6 +78,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('footerText').textContent = t('footerPath', { folder: downloadFolder });
   ensureGlobalTaskControl();
   ensureEnhancedSettingsControl();
+  if ($('settingsOptions') && !$('btnLibrarySettings')) {
+    const button = createElement('button', { id: 'btnLibrarySettings', className: 'btn btn-outline', text: t('libraryTitle') });
+    button.type = 'button';
+    button.dataset.i18n = 'libraryTitle';
+    button.addEventListener('click', () => void FreepaperLibrary.openPage());
+    $('settingsOptions').appendChild(button);
+  }
   document.querySelectorAll('.panel').forEach((panel) => panel.style.removeProperty('display'));
 
   document.querySelectorAll('.tab').forEach(tab => {
@@ -367,7 +374,7 @@ function renderGlobalTaskControl(batch, sd, monitorOpen = false) {
 
   const total = batch?.total || batch?.papers?.length || 0;
   const processed = batch?.papers?.filter((paper) =>
-    ['done', 'failed', 'needs_login'].includes(paper.status)).length || 0;
+    ['done', 'failed', 'needs_login', 'needs_review'].includes(paper.status)).length || 0;
   const activeIndex = Number.isInteger(batch?.activeIndex) && batch.activeIndex >= 0
     ? batch.activeIndex
     : Math.max(0, Math.min((batch?.current || 1) - 1, Math.max(total - 1, 0)));
@@ -395,7 +402,7 @@ function renderGlobalTaskControl(batch, sd, monitorOpen = false) {
   const percent = total ? Math.round(processed / total * 100) : (sdActive ? 15 : 0);
   $('globalTaskFill').style.width = `${Math.max(0, Math.min(100, percent))}%`;
   $('globalTaskStats').textContent = total
-    ? t('stats', { processed, total, done: batch.done || 0, failed: batch.failed || 0, waiting: batch.waiting || 0 })
+    ? t('stats', { processed, total, done: batch.done || 0, failed: batch.failed || 0, waiting: batch.waiting || 0, review: batch.review || 0 })
     : t('singleTaskRunning');
 
   $('globalContinue').style.display = manual ? 'block' : 'none';
@@ -1103,9 +1110,16 @@ function renderBatchList() {
     if (paper.status === 'done') { tag = t('completed'); tagClass = 'tag-done'; }
     else if (paper.status === 'waiting_login' || paper.status === 'needs_login') { tag = t('loginRequired'); tagClass = 'tag-login'; }
     else if (paper.status === 'waiting_user') { tag = t('waitingAction'); tagClass = 'tag-login'; }
+    else if (paper.status === 'needs_review') { tag = t('needsReview'); tagClass = 'tag-login'; }
     else if (paper.status === 'failed') { tag = t('failed'); tagClass = 'tag-fail'; }
     else if (paper.status === 'downloading') { tag = t('downloading'); }
     if (tag) row.appendChild(createElement('span', { className: `tag ${tagClass}`.trim(), text: tag }));
+    if (['failed', 'needs_login', 'waiting_login'].includes(paper.status) && FreepaperLibrary.normalizeDoi(paper.doi)) {
+      const searchButton = createElement('button', { className: 'btn-sm', text: t('librarySearch'), title: t('libraryTitle') });
+      searchButton.type = 'button';
+      searchButton.addEventListener('click', () => void FreepaperLibrary.openPage(paper.doi));
+      row.appendChild(searchButton);
+    }
     fragment.appendChild(row);
   });
   list.appendChild(fragment);
@@ -1220,7 +1234,7 @@ function renderBatchProgress(state) {
 
   if (state.running) {
     const processed = (state.papers || []).filter((paper) =>
-      ['done', 'failed', 'needs_login'].includes(paper.status)).length;
+      ['done', 'failed', 'needs_login', 'needs_review'].includes(paper.status)).length;
     $('statusDot').className = state.paused ? 'status-dot' : 'status-dot working';
     $('statusLabel').textContent = state.paused
       ? t('batchPausedAt', { processed, total: state.total })
@@ -1244,21 +1258,23 @@ function renderBatchProgress(state) {
       return;
     }
     // 完成——显示汇总表
-    const statuses = { done: [], failed: [], needs_login: [] };
+    const statuses = { done: [], failed: [], needs_login: [], needs_review: [] };
     for (const p of batchPapers) {
       if (p.status === 'done') statuses.done.push(p);
       else if (p.status === 'needs_login') statuses.needs_login.push(p);
+      else if (p.status === 'needs_review') statuses.needs_review.push(p);
       else statuses.failed.push(p);
     }
     const done = statuses.done.length;
     const failed = statuses.failed.length;
     const needsLogin = statuses.needs_login.length;
+    const review = statuses.needs_review.length;
 
     $('statusDot').className = 'status-dot';
-    $('statusLabel').textContent = t('completionStatus', { done, failed, login: needsLogin });
+    $('statusLabel').textContent = t('completionStatus', { done, failed, login: needsLogin, review });
     $('progressCount').textContent = `${done}/${state.total}`;
     $('progressFill').style.width = state.total > 0 ? `${Math.round(done/state.total*100)}%` : '0%';
-    $('progressLabel').textContent = t('completionStats', { done, failed, login: needsLogin });
+    $('progressLabel').textContent = t('completionStats', { done, failed, login: needsLogin, review });
     $('progressSection').classList.add('visible');
     $('btnStartBatch').textContent = t('startBatch');
     isBatchRunning = false;
@@ -1267,17 +1283,17 @@ function renderBatchProgress(state) {
     showSummaryTable(statuses, state.total);
 
     // 按钮：导出 + 重试
-    if (failed > 0 || needsLogin > 0) {
+    if (failed > 0 || needsLogin > 0 || review > 0) {
       if (!$('btnRetryFailed')) {
         const btn = document.createElement('button');
         btn.id = 'btnRetryFailed';
         btn.className = 'btn btn-primary';
-        btn.textContent = t('retryFailed', { count: failed + needsLogin });
+        btn.textContent = t('retryFailed', { count: failed + needsLogin + review });
         btn.style.marginTop = '6px';
         btn.addEventListener('click', retryFailed);
         $('paperList').after(btn);
       } else {
-        $('btnRetryFailed').textContent = t('retryFailed', { count: failed + needsLogin });
+        $('btnRetryFailed').textContent = t('retryFailed', { count: failed + needsLogin + review });
       }
     }
 
@@ -1289,7 +1305,7 @@ function renderBatchProgress(state) {
       area.innerHTML = `
         <div class="title">${t('downloadComplete')}</div>
         <div style="font-size:11px;color:var(--text-muted);margin-bottom:8px;">
-          ${t('completionSummary', { total: state.total, done, failed, login: needsLogin })}
+          ${t('completionSummary', { total: state.total, done, failed, login: needsLogin, review })}
         </div>
         <button class="btn btn-primary" style="width:100%;margin-bottom:4px;" id="btnExportCsvAction">
           ${t('exportCsv')}
@@ -1301,7 +1317,7 @@ function renderBatchProgress(state) {
     } else {
       // 更新已有区域
       $('exportArea').querySelector('div:last-child').textContent =
-        `${t('completionSummary', { total: state.total, done, failed, login: needsLogin })}`;
+        `${t('completionSummary', { total: state.total, done, failed, login: needsLogin, review })}`;
     }
   }
 }
@@ -1334,6 +1350,7 @@ function showSummaryTable(statuses) {
 
   appendGroup(t('groupSuccess'), statuses.done, 'color:var(--green);margin-top:0', 'var(--text)');
   appendGroup(t('groupLogin'), statuses.needs_login, 'color:#b45309', 'var(--text-muted)');
+  appendGroup(t('needsReview'), statuses.needs_review, 'color:#b45309', 'var(--text-muted)');
   appendGroup(t('groupFailed'), statuses.failed, 'color:var(--red)', 'var(--text-muted)');
 }
 
@@ -1346,7 +1363,7 @@ function exportSummaryCsv() {
   for (const paper of batchPapers) {
     const status = paper.status === 'done'
       ? 'success'
-      : paper.status === 'needs_login' ? 'needs_login' : 'failed';
+      : paper.status === 'needs_login' ? 'needs_login' : paper.status === 'needs_review' ? 'needs_review' : 'failed';
     const values = [
       status,
       paper.doi || '',
@@ -1376,7 +1393,7 @@ function exportSummaryCsv() {
 
 async function retryFailed() {
   const failedCount = batchPapers.filter((paper) =>
-    paper.status === 'failed' || paper.status === 'needs_login').length;
+    paper.status === 'failed' || paper.status === 'needs_login' || paper.status === 'needs_review').length;
   if (failedCount === 0) return;
 
   const button = $('btnRetryFailed');

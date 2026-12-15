@@ -74,6 +74,10 @@ If no sufficiently clear PDF action exists, the page assistant asks the user to 
 
 A shared state machine now distinguishes article pages, clear PDF actions, institutional authentication, publisher-account login, human verification, purchase/access-denied pages, PDF viewers, and browser downloads. Publisher adapters only identify site-specific pages and PDF controls.
 
+### Optional institutional library links
+
+Open **Settings → Library search links** to enter official HTTPS library or interlibrary loan search URLs, one per line in preferred order. Each template must contain one literal DOI placeholder, for example https://library.example.edu/openurl?doi={DOI} (replace the example host with your own institution's legitimate resolver). A failed or sign-in-required paper in the batch list, or an access-denied paper in the monitor, offers a Library button. Review the destination and click a search button to open that site in a fresh tab with the DOI encoded. You complete sign-in or any library request yourself. Freepaper does not automatically navigate to external portals, submit forms, retrieve files through the link, or mark the original task complete. Templates are stored locally.
+
 ### Example CSV
 
 The onboarding and quick-start panels include an embedded sample that can be downloaded or copied. CSV, TSV, and TXT are supported; XLSX is not imported directly.
