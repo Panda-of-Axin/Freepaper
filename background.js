@@ -113,6 +113,7 @@ function classifyPdfDocumentHints({ url = '', finalUrl = '', filename = '', disp
   const mainPath = evidence.some(value => {
     try {
       const parsed = new URL(value), path = parsed.pathname;
+      if (parsed.hostname === 'pubs.acs.org' && /\/article-pdf\//i.test(path)) return true;
       return /\/(?:articlepdf|pdfft)(?:\/|$)|\/doi\/(?:pdf|pdfdirect|epdf)\//i.test(path) ||
         /\/stamppdf\/getpdf\.jsp$|\/stamp\/stamp\.jsp$/i.test(path) ||
         /\/main\.pdf$/i.test(path) || (parsed.hostname === 'arxiv.org' && /^\/pdf\//i.test(path)) ||

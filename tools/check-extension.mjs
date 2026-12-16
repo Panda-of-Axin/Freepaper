@@ -26,7 +26,32 @@ for (const icon of Object.values(manifest.icons || {})) requireFile(icon);
 requireFile(manifest.background?.service_worker || '');
 requireFile(manifest.action?.default_popup || '');
 for (const script of manifest.content_scripts?.flatMap((entry) => entry.js || []) || []) requireFile(script);
-if (manifest.default_locale) for (const locale of ['en', 'zh_CN']) requireFile(`_locales/${locale}/messages.json`);
+if (manifest.default_locale) {
+  const locales = new Set(['en', 'zh_CN', manifest.default_locale]);
+  const localeRoot = path.join(root, '_locales');
+  if (fs.existsSync(localeRoot)) {
+    for (const entry of fs.readdirSync(localeRoot, { withFileTypes: true })) {
+      if (entry.isDirectory()) locales.add(entry.name);
+    }
+  }
+  for (const locale of locales) {
+    const relative = `_locales/${locale}/messages.json`;
+    requireFile(relative);
+    const filename = path.join(root, relative);
+    if (!fs.existsSync(filename)) continue;
+    try {
+      const messages = JSON.parse(fs.readFileSync(filename, 'utf8'));
+      const description = messages?.extensionDescription?.message;
+      if (typeof description !== 'string' || !description.trim()) {
+        errors.push(`${relative}: missing or blank extensionDescription.message`);
+      } else if (description.length > 132) {
+        errors.push(`${relative}: localized manifest description is ${description.length} characters (maximum 132)`);
+      }
+    } catch (error) {
+      errors.push(`${relative}: invalid locale JSON: ${error.message}`);
+    }
+  }
+}
 
 for (const file of fs.readdirSync(root).filter((name) => name.endsWith('.js'))) {
   try { execFileSync(process.execPath, ['--check', path.join(root, file)], { stdio: 'pipe' }); }

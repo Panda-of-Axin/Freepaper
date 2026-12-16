@@ -3,7 +3,7 @@
     "message": "Freepaper"
   },
   "extensionDescription": {
-    "message": "Open-source academic PDF downloader with batch tasks, guided PDF actions, assisted verification, custom folders, and reliable download tracking."
+    "message": "Open-source academic PDF downloader with batch tasks, guided PDF actions, manual verification, folders, and download tracking."
   },
   "extensionActionTitle": {
     "message": "Freepaper — academic PDF downloader"

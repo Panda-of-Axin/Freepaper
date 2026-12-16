@@ -329,3 +329,6 @@ assert.equal(reviewCount.done, 1);
 assert.equal(reviewCount.review, 1);
 assert.equal(reviewCount.failed, 1);
 console.log('Freepaper issue #5 document-kind regressions passed.');
+
+assert.equal(context.classifyPdfDocumentHints({ url: 'https://pubs.acs.org/jacsat/article-pdf/144/11/4819/4780794/ja1c12005.pdf' }), 'main');
+assert.equal(context.classifyPdfDocumentHints({ url: 'https://example.org/article-pdf/123/file.pdf' }), 'uncertain');

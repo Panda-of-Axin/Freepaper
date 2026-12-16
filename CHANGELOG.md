@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.6
+
+- Keep known supplementary files and unverified files out of confirmed main-text results.
+- Recognize ACS article-pdf routes as main text unless stronger supplement evidence overrides them.
+- Add optional, user-opened library search links with DOI substitution.
+- Restore the store-compatible localized English manifest description.
+
 ## 2.0.5
 
 - Fixed Chinese DOI resolution pages at `chndoi.org/Resolution/Handler` being treated as final article pages and closed as failures after a short pause.
