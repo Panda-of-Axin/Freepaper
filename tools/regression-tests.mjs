@@ -9,13 +9,16 @@ const source = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
 const noopListener = { addListener() {} };
 const storage = {};
 let downloadCalls = 0;
+const runtimeHandlers = {};
+const openedTabs = [];
 const chrome = {
   runtime: {
     id: 'freepaper-test',
+    getManifest: () => ({ version: '2.0.6' }),
     getURL: (p) => `chrome-extension://freepaper-test/${p}`,
-    onMessage: noopListener,
-    onInstalled: noopListener,
-    onStartup: noopListener,
+    onMessage: { addListener(fn) { runtimeHandlers.message = fn; } },
+    onInstalled: { addListener(fn) { runtimeHandlers.installed = fn; } },
+    onStartup: { addListener(fn) { runtimeHandlers.startup = fn; } },
   },
   storage: {
     local: {
@@ -30,7 +33,7 @@ const chrome = {
   },
   action: { async setBadgeText() {}, async setBadgeBackgroundColor() {} },
   tabs: {
-    async get() { return null; }, async create() { return { id: 1 }; }, async update() {}, async remove() {},
+    async get() { return null; }, async create(options) { openedTabs.push(options.url); return { id: 1 }; }, async update() {}, async remove() {},
     async sendMessage() {}, onUpdated: noopListener, onCreated: noopListener, onRemoved: noopListener,
   },
   scripting: { async executeScript() { return []; } },
@@ -60,6 +63,30 @@ const context = vm.createContext({
   },
 });
 vm.runInContext(source, context, { filename: 'background.js' });
+
+await runtimeHandlers.startup();
+assert.deepEqual(openedTabs, [], 'normal browser startup must not open a tab');
+for (const reason of ['update', 'chrome_update', 'shared_module_update']) {
+  await runtimeHandlers.installed({ reason });
+}
+await runtimeHandlers.installed({});
+assert.deepEqual(openedTabs, [], 'startup and non-install events must never open onboarding');
+assert.equal(storage.freepaper_build_info.version, '2.0.6', 'still initializes on update');
+assert.equal(storage.freepaper_onboarding_auto_opened, undefined);
+
+storage.freepaper_onboarding_completed_v202 = true;
+await runtimeHandlers.installed({ reason: 'install' });
+assert.deepEqual(openedTabs, [], 'respect completion saved by the existing tutorial');
+delete storage.freepaper_onboarding_completed_v202;
+await runtimeHandlers.installed({ reason: 'install' });
+await runtimeHandlers.startup();
+await runtimeHandlers.installed({ reason: 'install' });
+assert.deepEqual(openedTabs, ['chrome-extension://freepaper-test/onboarding.html?mode=install'],
+  'a fresh install opens onboarding once, even if the user never completes it');
+const help = await new Promise((resolve) => runtimeHandlers.message({ type: 'OPEN_HELP' }, {}, resolve));
+assert.equal(help.ok, true);
+assert.equal(openedTabs.at(-1), 'chrome-extension://freepaper-test/onboarding.html?mode=help',
+  'manual help remains available');
 
 assert.equal(context.isPublisherPdfEndpoint('https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber=9282004', 'ieee'), true);
 

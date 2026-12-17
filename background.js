@@ -4013,9 +4013,17 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   chrome.alarms.create(BATCH_RESUME_ALARM, { periodInMinutes: 1 });
   await recoverActiveBatch('installed');
   await recoverSdUi('installed');
-  const mode = details?.reason === 'install' ? 'install' : 'update';
-  const page = chrome.runtime.getURL(`${ONBOARDING_PAGE}?mode=${mode}`);
-  void chrome.tabs.create({ url: page }).catch(() => null);
+  // Updates and browser restarts must not interrupt users with the tutorial.
+  if (details?.reason !== 'install') return;
+  const openedKey = 'freepaper_onboarding_auto_opened';
+  const completedKey = 'freepaper_onboarding_completed_v202';
+  const state = await chrome.storage.local.get([openedKey, completedKey]);
+  if (state[openedKey] || state[completedKey]) return;
+  // Record the automatic offer, not completion. Closing the tab is enough.
+  await chrome.storage.local.set({ [openedKey]: true });
+  await chrome.tabs.create({
+    url: chrome.runtime.getURL(`${ONBOARDING_PAGE}?mode=install`),
+  }).catch(() => null);
 });
 
 chrome.runtime.onStartup.addListener(async () => {
@@ -4023,7 +4031,7 @@ chrome.runtime.onStartup.addListener(async () => {
     freepaper_build_info: { version: chrome.runtime.getManifest().version, build: 'store-release', startedAt: Date.now() },
   });
   await migrateLegacyBatchState('browser_startup');
-    chrome.alarms.create(BATCH_RESUME_ALARM, { periodInMinutes: 1 });
+  chrome.alarms.create(BATCH_RESUME_ALARM, { periodInMinutes: 1 });
   await recoverActiveBatch('browser_startup');
   await recoverSdUi('browser_startup');
 });
